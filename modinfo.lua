@@ -1,7 +1,7 @@
 name = "Action Queue Controller Compat"
 description = "手柄行为队列兼容层：左肩键+A 批量主动作/批量放置，右肩键+B 批量副动作，右肩键+RT 批量制作，双击 X 宣告，B 可取消当前批量预览或队列。已加入大功能开关与集中提示文本；普通批量制作仅开始提示，不再统计虚高数量；新增 Switch实测/保守模式手柄映射预设。"
 author = "Scarlet"
-version = "0.8.4-maintain"
+version = "1.1"
 
 
 icon_atlas = "modicon.xml"
@@ -70,7 +70,7 @@ configuration_options =
     {
         name = "enable_batch_craft",
         label = "启用批量制作",
-        hover = "启用右肩键+RT 批量制作功能，包括配方和皮肤记录，以及陶轮雕像批量流程。",
+        hover = "启用右肩键+RT 批量制作功能，包括配方和皮肤记录，陶轮雕像批量流程，以及快捷做饭功能。",
         options =
         {
             {description = "开启", data = true},
