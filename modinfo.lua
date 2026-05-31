@@ -1,7 +1,7 @@
 name = "Action Queue Controller Compat"
 description = "手柄行为队列兼容层：左肩键+A 批量主动作/批量放置，右肩键+B 批量副动作，右肩键+RT 批量制作，双击 X 宣告，B 可取消当前批量预览或队列。已加入大功能开关与集中提示文本；普通批量制作仅开始提示，不再统计虚高数量；新增 Switch实测/保守模式手柄映射预设。"
 author = "Scarlet"
-version = "1.1"
+version = "1.2.1-showme-native-tooltip"
 
 
 icon_atlas = "modicon.xml"
@@ -70,7 +70,7 @@ configuration_options =
     {
         name = "enable_batch_craft",
         label = "启用批量制作",
-        hover = "启用右肩键+RT 批量制作功能，包括配方和皮肤记录，陶轮雕像批量流程，以及快捷做饭功能。",
+        hover = "启用右肩键+RT 批量制作功能，包括配方和皮肤记录，以及陶轮雕像批量流程。",
         options =
         {
             {description = "开启", data = true},
@@ -83,6 +83,18 @@ configuration_options =
         name = "enable_announce",
         label = "启用双击X宣告",
         hover = "启用双击 X 宣告环境目标信息。关闭后 X 键交回原版检查逻辑。",
+        options =
+        {
+            {description = "开启", data = true},
+            {description = "关闭", data = false},
+        },
+        default = true,
+    },
+
+    {
+        name = "enable_showme_bridge",
+        label = "启用 ShowMe 手柄提示",
+        hover = "启用后，使用手柄选中物品栏物品或环境目标时，显示 ShowMe 的物品信息。",
         options =
         {
             {description = "开启", data = true},
