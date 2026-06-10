@@ -8,6 +8,7 @@ local SayByPlayer = deps.SayByPlayer
 local SayControllerTip = deps.SayControllerTip
 local Text = deps.Text
 local IsControllerInspectControl = deps.IsControllerInspectControl
+local IsControllerCraftingMenuOpen = deps.IsControllerCraftingMenuOpen
 local GetControllerFacingVectors = deps.GetControllerFacingVectors
 
 local CONTROLLER_ANNOUNCE_COOLDOWN = 0.5
@@ -280,6 +281,49 @@ local function GetControllerInspectAnnounceTarget(pc)
     return nil
 end
 
+local function GetFocusedWidget()
+    if G.TheFrontEnd ~= nil and G.TheFrontEnd.GetFocusWidget ~= nil then
+        local ok, widget = SafePCall(function()
+            return G.TheFrontEnd:GetFocusWidget()
+        end)
+        if ok then
+            return widget
+        end
+    end
+
+    return nil
+end
+
+local function IsWidgetDescendantOf(widget, root)
+    if widget == nil or root == nil then
+        return false
+    end
+
+    local cur = widget
+    local depth = 0
+    while cur ~= nil and depth < 16 do
+        if cur == root then
+            return true
+        end
+        cur = cur.parent
+        depth = depth + 1
+    end
+
+    return false
+end
+
+local function IsControllerCraftingMenuFocused(pc)
+    if IsControllerCraftingMenuOpen == nil or not IsControllerCraftingMenuOpen(pc) then
+        return false
+    end
+
+    local inst = pc ~= nil and pc.inst or nil
+    local hud = inst ~= nil and inst.HUD or nil
+    local controls = hud ~= nil and hud.controls or nil
+    local craftingmenu = controls ~= nil and controls.craftingmenu or nil
+    return IsWidgetDescendantOf(GetFocusedWidget(), craftingmenu)
+end
+
 local function FindNearbyControllerAnnounceTarget(pc)
     if pc == nil or pc.inst == nil or pc.inst.GetPosition == nil or G.TheSim == nil then
         return nil
@@ -331,7 +375,11 @@ local function TryControllerInspectAnnouncement(pc, control, down, explicit_targ
         return false
     end
 
-    -- 只接受 OnControl 传入的真实 X/检查控制；不接受 DoControllerInspectButton 的 nil control 兜底。
+    if IsControllerCraftingMenuFocused(pc) then
+        return false
+    end
+
+    -- 只接受 OnControl 传入的真实检查控制；不接受 DoControllerInspectButton 的 nil control 兜底。
     -- 这样双击上方向键仍交给手柄 mod 自己处理物品栏宣告，不会回退到环境目标。
     if control == nil or not IsControllerInspectControl(control) then
         return false
@@ -344,7 +392,7 @@ local function TryControllerInspectAnnouncement(pc, control, down, explicit_targ
         return false
     end
 
-    -- 不再使用肩键+X。单击 X 仍交给原版检查；只有双击 X 才宣告环境目标。
+    -- 不再使用肩键+检查键。单击检查键仍交给原版检查；只有双击检查键才宣告环境目标。
     -- 建筑放置和 AOE 技能瞄准时不接管检查键，避免影响原有操作。
     if pc.placer_recipe ~= nil then
         return false

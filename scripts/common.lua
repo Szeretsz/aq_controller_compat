@@ -12,6 +12,7 @@ local TEXT =
 {
     deploy_text_circle = "阵列：{size}圈 {mode}（中心算起）",
     deploy_text_grid = "阵列：{size}×{size} {mode}",
+    deploy_text_line = "阵列：1×{size} {mode}",
     setting_summary = "阵列设置：{text}",
 
     deploy_preview_clear = "批量预览：已清除",
@@ -21,6 +22,7 @@ local TEXT =
     deploy_preview_failed = "批量预览：无法生成点位",
     deploy_preview_confirm = "批量预览：已确认，开始执行",
     deploy_preview_summary = "{prefix}{mode} 点位={total}{circle}{shown}；再次按左肩键+A确认",
+    deploy_preview_summary_auto = "{prefix}{mode} 点位={total}{circle}{shown}",
     deploy_prepare = "批量放置：{mode} 0/{total}，准备点位",
     deploy_prepare_plant = "批量种植：{mode} 0/{total}，准备点位",
     deploy_begin = "批量放置：开始执行 0/{total}",
@@ -33,7 +35,18 @@ local TEXT =
     deploy_stop_place = "批量放置中止：{reason}",
     deploy_queue_busy = "队列执行中：请等待当前批量操作完成",
     deploy_interrupt_cleanup = "移动打断：已停止批量操作并恢复几何吸附",
-    deploy_cancel = "B键取消：已停止批量放置/种植并恢复几何吸附",
+    deploy_cancel = "B键取消：已停止批量操作并恢复几何吸附",
+
+    till_setting_summary = "耕地模式：{mode}",
+    till_preview_summary = "{prefix}耕地 {mode} 点位={total}{shown}；再次按右肩键+B确认",
+    till_preview_summary_auto = "{prefix}耕地 {mode} 点位={total}{shown}",
+    till_preview_confirm = "耕地预览：已确认，开始执行",
+    till_preview_failed = "耕地预览：无法生成点位",
+    till_prepare = "批量耕地：{mode} 0/{total}，准备点位",
+    till_begin = "批量耕地：开始执行 0/{total}",
+    till_progress = "批量耕地：{done}/{total}",
+    till_done = "批量耕地完成：发送={sent} 跳过={skipped}",
+    till_stop = "批量耕地中止：{reason}",
 
     plant_stage_prepare = "阶段0/4：准备圆形密铺",
     plant_stage_points = "点位={total} 间距={spacing}",
@@ -173,7 +186,7 @@ local function SafePCall(fn, ...)
     return true, fn(...)
 end
 
-local CONTROLLER_ACTIVE_TIMEOUT = 10.0
+local CONTROLLER_ACTIVE_TIMEOUT = 5.0
 local controller_last_input_time = -999
 local controller_connected_known = nil
 
@@ -755,7 +768,7 @@ end
 -- 右肩键 + 方向键上：切换阵列大小 2×2～8×8；圆形模式按“中心点算第1圈”解释
 -- 左肩键+方向键上：切换阵列模式 方形、前方直线、圆形密铺
 -- 右肩键+B：保留副动作/批量副动作，不用于取消或重置阵列设置
--- 双击 X：宣告环境中的检查目标；不再使用肩键+X 宣告
+-- 双击检查键：宣告环境中的检查目标；不再使用肩键+检查键宣告
 local function SayByPlayer(inst, text)
     if inst == nil or text == nil then
         return

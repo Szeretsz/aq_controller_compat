@@ -1,7 +1,7 @@
 local G = GLOBAL
 
 local TRIGGER_BUTTON = GetModConfigData("trigger_button") or "both"
-local CONTROLLER_PRESET_CONFIG = GetModConfigData("controller_preset") or "switch_tested"
+local CONTROLLER_PRESET_CONFIG = "switch_tested"
 
 local function IsConfigEnabled(value)
     return value == true or value == "true" or value == 1 or value == "1"
@@ -16,11 +16,14 @@ end
 
 local ENABLE_CONTROLLER_ACTION_QUEUE = IsConfigEnabledDefaultTrue(GetModConfigData("enable_controller_action_queue"))
 local ENABLE_CONTROLLER_DEPLOY = IsConfigEnabledDefaultTrue(GetModConfigData("enable_controller_deploy"))
+local ENABLE_DEPLOY_PREVIEW_CONFIRM = IsConfigEnabledDefaultTrue(GetModConfigData("enable_deploy_preview_confirm"))
 local ENABLE_BATCH_CRAFT = IsConfigEnabledDefaultTrue(GetModConfigData("enable_batch_craft"))
 local ENABLE_ANNOUNCE = IsConfigEnabledDefaultTrue(GetModConfigData("enable_announce"))
 local ENABLE_GEOMETRIC_BYPASS = IsConfigEnabledDefaultTrue(GetModConfigData("enable_geometric_bypass"))
 local ENABLE_SHOWME_BRIDGE = IsConfigEnabledDefaultTrue(GetModConfigData("enable_showme_bridge"))
 local ENABLE_SHOWME_BRIDGE_DEBUG = IsConfigEnabled(GetModConfigData("enable_showme_bridge_debug"))
+local SHOWME_INVENTORY_Y_OFFSET = GetModConfigData("showme_inventory_y_offset") or 0
+local SHOWME_WORLD_Y_OFFSET = GetModConfigData("showme_world_y_offset") or 0
 
 local function IsControllerButtonDebugEnabled()
     return IsConfigEnabled(GetModConfigData("controller_button_debug"))
@@ -100,6 +103,7 @@ G.AQ_CONTROLLER_AUTO_COOKING = require("auto_cooking")({
 G.AQ_CONTROLLER_DEPLOY = require("deploy")({
     G = G,
     ENABLE_CONTROLLER_DEPLOY = ENABLE_CONTROLLER_DEPLOY,
+    ENABLE_DEPLOY_PREVIEW_CONFIRM = ENABLE_DEPLOY_PREVIEW_CONFIRM,
     ENABLE_GEOMETRIC_BYPASS = ENABLE_GEOMETRIC_BYPASS,
     SafeRawGet = SafeRawGet,
     SafePCall = SafePCall,
@@ -129,6 +133,7 @@ G.AQ_CONTROLLER_ANNOUNCE = require("announce")({
     SayControllerTip = SayControllerTip,
     Text = Text,
     IsControllerInspectControl = IsControllerInspectControl,
+    IsControllerCraftingMenuOpen = IsControllerCraftingMenuOpen,
     IsControllerActive = IsControllerActive,
     GetControllerFacingVectors = G.AQ_CONTROLLER_DEPLOY.GetControllerFacingVectors,
 })
@@ -169,6 +174,8 @@ G.AQ_CONTROLLER_SHOWME_BRIDGE = require("showme_bridge")({
     G = G,
     ENABLE_SHOWME_BRIDGE = ENABLE_SHOWME_BRIDGE,
     ENABLE_SHOWME_BRIDGE_DEBUG = ENABLE_SHOWME_BRIDGE_DEBUG,
+    SHOWME_INVENTORY_Y_OFFSET = SHOWME_INVENTORY_Y_OFFSET,
+    SHOWME_WORLD_Y_OFFSET = SHOWME_WORLD_Y_OFFSET,
     AddClassPostConstruct = AddClassPostConstruct,
     AddPlayerPostInit = AddPlayerPostInit,
     SafePCall = SafePCall,

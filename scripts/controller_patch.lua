@@ -177,6 +177,10 @@ local function PatchPlayerController(pc)
             NoteControllerControl(control, down)
         end
 
+        if G.AQ_CONTROLLER_DEPLOY ~= nil and G.AQ_CONTROLLER_DEPLOY.NoteControl ~= nil then
+            G.AQ_CONTROLLER_DEPLOY.NoteControl(control, down)
+        end
+
         if IsControllerActive ~= nil and not IsControllerActive() then
             return old_OnControl(self, control, down, ...)
         end
@@ -268,6 +272,10 @@ local function PatchPlayerController(pc)
     pc.DoControllerAltActionButton = function(self, target, ...)
         if IsControllerActive ~= nil and not IsControllerActive() then
             return old_DoControllerAltActionButton(self, target, ...)
+        end
+
+        if G.AQ_CONTROLLER_DEPLOY.TryTill ~= nil and G.AQ_CONTROLLER_DEPLOY.TryTill(self) then
+            return
         end
 
         if G.AQ_CONTROLLER_ACTION_QUEUE.TryCancelByAltAction(self) then

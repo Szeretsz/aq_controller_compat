@@ -1,7 +1,7 @@
 name = "Action Queue Controller Compat"
-description = "手柄行为队列兼容层：左肩键+A 批量主动作/批量放置，右肩键+B 批量副动作，右肩键+RT 批量制作，双击 X 宣告，B 可取消当前批量预览或队列。已加入大功能开关与集中提示文本；普通批量制作仅开始提示，不再统计虚高数量；新增 Switch实测/保守模式手柄映射预设。"
+description = "手柄行为队列兼容层：左肩键+A 批量主动作/批量放置，右肩键+B 批量副动作，右肩键+RT 批量制作，双击检查键宣告，B 可取消当前批量预览或队列。已加入大功能开关与集中提示文本；"
 author = "Scarlet"
-version = "1.2.1-showme-native-tooltip"
+version = "1.2.3"
 
 
 icon_atlas = "modicon.xml"
@@ -18,18 +18,6 @@ priority = -999999
 
 configuration_options =
 {
-    {
-        name = "controller_preset",
-        label = "手柄映射预设",
-        hover = "选择手柄控制码识别方式。Switch实测按当前上传的按键映射表设置；保守模式只保留最少控制码，适合误触时使用。",
-        options =
-        {
-            {description = "Switch实测", data = "switch_tested", hover = "使用当前测试表中的 Switch 手柄映射：左肩、右肩、RT、十字键上等按实测控制码识别。"},
-            {description = "保守模式", data = "safe", hover = "只使用最少控制码，降低误触风险；若某些组合键不响应，再切回 Switch实测。"},
-        },
-        default = "switch_tested",
-    },
-
     {
         name = "trigger_button",
         label = "批量目标动作触发键",
@@ -68,9 +56,21 @@ configuration_options =
     },
 
     {
+        name = "enable_deploy_preview_confirm",
+        label = "阵列预览二次确认",
+        hover = "开启后，批量放置/种植/耕地会先显示阵列预览，再次按批量键才执行；关闭后显示预览后立即执行。",
+        options =
+        {
+            {description = "开启", data = true},
+            {description = "关闭", data = false},
+        },
+        default = true,
+    },
+
+    {
         name = "enable_batch_craft",
         label = "启用批量制作",
-        hover = "启用右肩键+RT 批量制作功能，包括配方和皮肤记录，以及陶轮雕像批量流程。",
+        hover = "启用右肩键+RT 批量制作功能，包括配方和皮肤记录，陶轮雕像批量制作，以及批量做饭功能。",
         options =
         {
             {description = "开启", data = true},
@@ -81,8 +81,8 @@ configuration_options =
 
     {
         name = "enable_announce",
-        label = "启用双击X宣告",
-        hover = "启用双击 X 宣告环境目标信息。关闭后 X 键交回原版检查逻辑。",
+        label = "启用双击检查键宣告",
+        hover = "启用双击检查键宣告环境目标信息。关闭后检查键交回原版检查逻辑。",
         options =
         {
             {description = "开启", data = true},
@@ -101,6 +101,40 @@ configuration_options =
             {description = "关闭", data = false},
         },
         default = true,
+    },
+
+    {
+        name = "showme_inventory_y_offset",
+        label = "ShowMe物品栏提示高度",
+        hover = "调整手柄选中物品栏物品时，ShowMe提示文本的上下位置。正数向上，负数向下。",
+        options =
+        {
+            {description = "下移80", data = -80},
+            {description = "下移40", data = -40},
+            {description = "下移20", data = -20},
+            {description = "默认", data = 0},
+            {description = "上移20", data = 20},
+            {description = "上移40", data = 40},
+            {description = "上移80", data = 80},
+        },
+        default = 0,
+    },
+
+    {
+        name = "showme_world_y_offset",
+        label = "ShowMe环境提示高度",
+        hover = "调整手柄选中环境目标时，ShowMe提示文本的上下位置。正数向上，负数向下。",
+        options =
+        {
+            {description = "下移80", data = -80},
+            {description = "下移40", data = -40},
+            {description = "下移20", data = -20},
+            {description = "默认", data = 0},
+            {description = "上移20", data = 20},
+            {description = "上移40", data = 40},
+            {description = "上移80", data = 80},
+        },
+        default = 0,
     },
 
     {

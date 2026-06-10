@@ -2,6 +2,8 @@ local function MakeShowMeBridge(deps)
 local G = deps.G
 local ENABLE_SHOWME_BRIDGE = deps.ENABLE_SHOWME_BRIDGE
 local ENABLE_SHOWME_BRIDGE_DEBUG = deps.ENABLE_SHOWME_BRIDGE_DEBUG
+local SHOWME_INVENTORY_Y_OFFSET = deps.SHOWME_INVENTORY_Y_OFFSET or 0
+local SHOWME_WORLD_Y_OFFSET = deps.SHOWME_WORLD_Y_OFFSET or 0
 local AddClassPostConstruct = deps.AddClassPostConstruct
 local AddPlayerPostInit = deps.AddPlayerPostInit
 local SafePCall = deps.SafePCall
@@ -92,6 +94,8 @@ end
 
 local function IsWorldEntity(ent)
     return IsValidEntity(ent)
+        and ent ~= bridge.player
+        and ent ~= G.ThePlayer
         and (ent.HasTag == nil or not ent:HasTag("INLIMBO"))
         and (ent.HasTag == nil or not ent:HasTag("NOCLICK"))
 end
@@ -336,7 +340,7 @@ local function LayoutInventoryText(text, line_count)
         anchor_y = -165
     end
 
-    text:SetPosition(0, anchor_y + INVENTORY_TEXT_BOTTOM_MARGIN + height * 0.5, 0)
+    text:SetPosition(0, anchor_y + INVENTORY_TEXT_BOTTOM_MARGIN + height * 0.5 + SHOWME_INVENTORY_Y_OFFSET, 0)
 end
 
 local function ApplyInventoryTooltip(str)
@@ -451,7 +455,7 @@ local function ApplyFollowTooltip(widget, target, str)
 
     local base_lines = CountTextLines(widget.text:GetString())
     local base_height = WORLD_TEXT_LINE_HEIGHT * (base_lines > 0 and base_lines or 1)
-    local offset_y = WORLD_TEXT_BOTTOM_MARGIN + base_height * 0.5 + height * 0.5
+    local offset_y = WORLD_TEXT_BOTTOM_MARGIN + base_height * 0.5 + height * 0.5 + SHOWME_WORLD_Y_OFFSET
     text:SetPosition(0, offset_y, 0)
     text:SetString(display)
     text:Show()
