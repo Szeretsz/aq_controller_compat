@@ -9,11 +9,17 @@ local IsControllerBuildControl = deps.IsControllerBuildControl
 local IsActualRightShoulderPressed = deps.IsActualRightShoulderPressed
 
 local CONTROLLER_AUTO_COOKING_THREAD_ID = "aq_controller_compat_auto_cooking_thread"
-local CONTROLLER_AUTO_COOKING_RANGE = 6
+local configured_range = deps.AUTO_COOKING_RANGE
+local CONTROLLER_AUTO_COOKING_RANGE = (configured_range == 4 or configured_range == 6
+    or configured_range == 8 or configured_range == 12) and configured_range or 6
 local CONTROLLER_AUTO_COOKING_AUTO_CLOSE_RANGE = 4
 local CONTROLLER_AUTO_COOKING_MAX_HARVEST_DIST = 15
 local CONTROLLER_AUTO_COOKING_SLEEP = (G.FRAMES or 1 / 30) * 3
 local CONTROLLER_AUTO_COOKING_COOKPOT_DIVISOR = 2
+local CONTROLLER_AUTO_COOKING_ACTION_TIMEOUT = 6
+local CONTROLLER_AUTO_COOKING_TRANSFER_TIMEOUT = 5
+local CONTROLLER_AUTO_COOKING_MAX_ATTEMPTS = 3
+local CONTROLLER_AUTO_COOKING_MAX_REOPENS = 2
 local CONTROLLER_AUTO_COOKING_MUST_TAGS = {"stewer"}
 local CONTROLLER_AUTO_COOKING_CANT_TAGS = {"INLIMBO", "burnt"}
 local CONTROLLER_AUTO_COOKING_NO_MASTERCHEF_CANT_TAGS = {"INLIMBO", "burnt", "mastercookware"}
@@ -24,7 +30,6 @@ local controller_auto_cooking_thread = nil
 local controller_auto_cooking_last_recipe = nil
 local controller_auto_cooking_last_recipe_type = nil
 local controller_auto_cooking_harvesting_list = {}
-local controller_auto_cooking_harvesting_cookware = nil
 local controller_auto_cooking_should_harvest = true
 local controller_auto_cooking_ismasterchef = false
 
@@ -192,17 +197,6 @@ local function ControllerAutoCookingCanRummage(target)
         and target.replica.container:CanBeOpened()
 end
 
-local function ControllerAutoCookingWait(inst, act)
-    repeat
-        ControllerAutoCookingSleep()
-    until inst == nil
-        or not inst:IsValid()
-        or not ((inst.sg ~= nil and inst.sg:HasStateTag("moving")) or inst:HasTag("moving"))
-        and (act == nil
-            or act.action ~= G.ACTIONS.RUMMAGE
-            or inst:HasTag("idle") and inst.components ~= nil and inst.components.playercontroller ~= nil and not inst.components.playercontroller:IsDoingOrWorking())
-end
-
 local function ControllerAutoCookingSendLeftClickAction(inst, act, target)
     if inst == nil or act == nil or inst.components == nil or inst.components.playercontroller == nil then
         return
@@ -218,7 +212,11 @@ local function ControllerAutoCookingSendLeftClickAction(inst, act, target)
     end
 
     local pos = act:GetActionPoint() or inst:GetPosition()
+    local task = controller_auto_cooking_thread
     local function send()
+        if task == nil or task ~= controller_auto_cooking_thread then
+            return
+        end
         if G.SendRPCToServer ~= nil and G.RPC ~= nil then
             G.SendRPCToServer(G.RPC.LeftClick, act.action.code, pos.x, pos.z, target, true)
         end
@@ -230,11 +228,6 @@ local function ControllerAutoCookingSendLeftClickAction(inst, act, target)
     else
         send()
     end
-end
-
-local function ControllerAutoCookingSendActionAndWait(inst, act, target)
-    ControllerAutoCookingSendLeftClickAction(inst, act, target)
-    ControllerAutoCookingWait(inst, act)
 end
 
 local function ControllerAutoCookingFormatItemsAmount(items)
@@ -254,23 +247,20 @@ local function ControllerAutoCookingGetDefaultCheckingContainers(inst, inv_only)
     end
 
     local containers = {}
-    local active_item = inventory:GetActiveItem()
-    if active_item ~= nil then
-        table.insert(containers, active_item)
-    end
-    table.insert(containers, inventory)
-    if inv_only then
-        local overflow = inventory:GetOverflowContainer()
-        if overflow ~= nil then
-            table.insert(containers, overflow)
+    local seen = {}
+    local function add(container)
+        if container ~= nil and not seen[container] then
+            seen[container] = true
+            containers[#containers + 1] = container
         end
-    else
+    end
+    add(inventory:GetActiveItem())
+    add(inventory)
+    add(inventory:GetOverflowContainer())
+    if not inv_only then
         for container in pairs(ControllerAutoCookingGetOpenContainers(inst)) do
             if not controller_auto_cooking_supported_cookwares[container.prefab] then
-                local container_replica = container.replica ~= nil and container.replica.container or nil
-                if container_replica ~= nil then
-                    table.insert(containers, container_replica)
-                end
+                add(container.replica ~= nil and container.replica.container or nil)
             end
         end
     end
@@ -338,30 +328,138 @@ local function ControllerAutoCookingGetItemSlot(inst, item)
     return final_container, final_slot
 end
 
-local function ControllerAutoCookingTakeOutItemsInCookware(inst, cookware)
-    local container = cookware ~= nil and cookware.replica ~= nil and cookware.replica.container or nil
-    if container == nil then
-        return false
+local function ControllerAutoCookingCanContinue(inst, cookware)
+    if controller_auto_cooking_thread == nil then
+        return false, "autocook_cancel_by_b"
     end
+    if not IsValidEntity(inst) or inst:HasTag("playerghost") or inst:HasTag("dead")
+        or not IsValidEntity(cookware) or cookware:HasTag("burnt") then
+        return false, "autocook_target_lost"
+    end
+    return true
+end
 
-    while cookware:IsValid() and not container:IsEmpty() do
-        for i = 1, container:GetNumSlots() do
-            if container:GetItemInSlot(i) ~= nil and G.SendRPCToServer ~= nil and G.RPC ~= nil then
-                local inventory = inst.replica ~= nil and inst.replica.inventory or nil
-                if inventory ~= nil and inventory:IsFull() then
-                    local backpack = inventory:GetOverflowContainer()
-                    if backpack ~= nil and not backpack:IsFull() then
-                        G.SendRPCToServer(G.RPC.MoveItemFromAllOfSlot, i, cookware, backpack.inst)
-                    else
-                        SayControllerTip(inst, "autocook_no_space", "自动做饭：背包已满，无法清空锅", 1.0)
-                        return false
-                    end
-                else
-                    G.SendRPCToServer(G.RPC.MoveItemFromAllOfSlot, i, cookware)
-                end
-            end
+local function ControllerAutoCookingWaitFor(inst, cookware, test, timeout, require_open)
+    local task = controller_auto_cooking_thread
+    local elapsed = 0
+    local started = G.GetTime ~= nil and G.GetTime() or nil
+    repeat
+        local active, reason = ControllerAutoCookingCanContinue(inst, cookware)
+        if not active or task ~= controller_auto_cooking_thread then
+            return false, reason or "autocook_cancel_by_b"
+        end
+        local container = cookware.replica ~= nil and cookware.replica.container or nil
+        if container == nil then
+            return false, "autocook_target_lost"
+        end
+        if require_open and not container:IsOpenedBy(inst) then
+            return false, "autocook_container_closed"
+        end
+        if test() then
+            return true
+        end
+        if elapsed >= timeout then
+            return false, "autocook_action_timeout"
         end
         ControllerAutoCookingSleep()
+        elapsed = started ~= nil and G.GetTime() - started or elapsed + CONTROLLER_AUTO_COOKING_SLEEP
+    until false
+end
+
+-- Slot previews can be updated before the server confirms an inventory RPC.
+local function ControllerAutoCookingReplicaReady(replica)
+    if replica.IsBusy ~= nil then
+        return not replica:IsBusy()
+    end
+    local classified = replica.classified
+    return classified == nil or classified.IsBusy == nil or not classified:IsBusy()
+end
+
+-- A recipe is a snapshot of slot contents, independent of moved/deleted entities.
+local function ControllerAutoCookingSnapshotRecipe(container)
+    local items = {}
+    for slot = 1, container:GetNumSlots() do
+        local item = container:GetItemInSlot(slot)
+        if item ~= nil and item.prefab ~= nil then
+            items[#items + 1] = {prefab = item.prefab}
+        end
+    end
+    return items
+end
+
+local function ControllerAutoCookingRecipeState(container, items)
+    local required = ControllerAutoCookingFormatItemsAmount(items)
+    local actual = ControllerAutoCookingFormatItemsAmount(ControllerAutoCookingSnapshotRecipe(container))
+    for prefab, count in pairs(actual) do
+        if count > (required[prefab] or 0) then
+            return nil, "autocook_recipe_changed"
+        end
+    end
+    local missing = {}
+    for _, item in ipairs(items) do
+        local count = actual[item.prefab] or 0
+        if count > 0 then
+            actual[item.prefab] = count - 1
+        else
+            missing[#missing + 1] = item
+        end
+    end
+    return missing
+end
+
+local function ControllerAutoCookingRecipeReady(cookware, items)
+    local container = cookware.replica.container
+    if #items ~= container:GetNumSlots() then
+        return false
+    end
+    local missing = ControllerAutoCookingRecipeState(container, items)
+    local buttoninfo = container.widget ~= nil and container.widget.buttoninfo or nil
+    if missing == nil or #missing ~= 0 or not container:IsFull()
+        or not ControllerAutoCookingReplicaReady(container)
+        or buttoninfo == nil or type(buttoninfo.fn) ~= "function" then
+        return false
+    end
+    if buttoninfo.validfn ~= nil then
+        local ok, valid = SafePCall(function() return buttoninfo.validfn(cookware) end)
+        return ok and valid
+    end
+    return true
+end
+
+local function ControllerAutoCookingTakeOutItemsInCookware(inst, cookware)
+    local container = cookware.replica.container
+    -- Drain one slot at a time and confirm it, preserving contents on failure.
+    for slot = 1, container:GetNumSlots() do
+        local ready, reason = ControllerAutoCookingWaitFor(inst, cookware, function()
+            return ControllerAutoCookingReplicaReady(container)
+        end, CONTROLLER_AUTO_COOKING_TRANSFER_TIMEOUT, true)
+        if not ready then return false, reason end
+        if container:GetItemInSlot(slot) ~= nil then
+            if not container:IsOpenedBy(inst) then
+                return false, "autocook_container_closed"
+            end
+            local inventory = inst.replica ~= nil and inst.replica.inventory or nil
+            local backpack = inventory ~= nil and inventory:GetOverflowContainer() or nil
+            local destination = nil
+            if inventory == nil then
+                return false, "autocook_target_lost"
+            elseif inventory:IsFull() then
+                if backpack == nil or backpack:IsFull() then
+                    return false, "autocook_no_space"
+                end
+                destination = backpack.inst
+            end
+            if G.SendRPCToServer == nil or G.RPC == nil then
+                return false, "autocook_action_timeout"
+            end
+            G.SendRPCToServer(G.RPC.MoveItemFromAllOfSlot, slot, cookware, destination)
+            local ok, reason = ControllerAutoCookingWaitFor(inst, cookware, function()
+                return ControllerAutoCookingReplicaReady(container) and container:GetItemInSlot(slot) == nil
+            end, CONTROLLER_AUTO_COOKING_TRANSFER_TIMEOUT, true)
+            if not ok then
+                return false, reason
+            end
+        end
     end
     return true
 end
@@ -371,11 +469,13 @@ local function StopControllerAutoCooking(pc_or_inst, reason, silent)
         return false
     end
 
-    if controller_auto_cooking_thread.SetList ~= nil then
-        controller_auto_cooking_thread:SetList(nil)
-    end
+    local task = controller_auto_cooking_thread
     controller_auto_cooking_thread = nil
-    controller_auto_cooking_harvesting_cookware = nil
+    if task.co ~= nil and task.co ~= coroutine.running() and G.KillThread ~= nil then
+        G.KillThread(task)
+    elseif task.SetList ~= nil then
+        task:SetList(nil)
+    end
 
     local inst = pc_or_inst ~= nil and pc_or_inst.inst or pc_or_inst
     if not silent then
@@ -410,36 +510,57 @@ local function ControllerAutoCookingGetHarvestTarget(inst)
     return controller_auto_cooking_harvesting_list[1]
 end
 
-local function ControllerAutoCookingDoHarvest(inst, target, single)
+local function ControllerAutoCookingDoHarvest(inst, target)
     if target == nil or G.BufferedAction == nil or G.ACTIONS == nil then
-        return
+        return false, "autocook_target_lost"
     end
-
-    local act = G.BufferedAction(inst, target, G.ACTIONS.HARVEST)
-    if single then
+    for attempt = 1, CONTROLLER_AUTO_COOKING_MAX_ATTEMPTS do
+        local active, reason = ControllerAutoCookingCanContinue(inst, target)
+        if not active then return false, reason end
+        if not ControllerAutoCookingCanHarvest(target) then
+            ControllerAutoCookingRemoveArrayValue(controller_auto_cooking_harvesting_list, target)
+            return true
+        end
+        local act = G.BufferedAction(inst, target, G.ACTIONS.HARVEST)
         ControllerAutoCookingSendLeftClickAction(inst, act, target)
-    else
-        repeat
-            ControllerAutoCookingSendActionAndWait(inst, act, target)
-        until not ControllerAutoCookingCanHarvest(target)
-        ControllerAutoCookingRemoveArrayValue(controller_auto_cooking_harvesting_list, target)
+        local ok
+        ok, reason = ControllerAutoCookingWaitFor(inst, target, function()
+            return not ControllerAutoCookingCanHarvest(target)
+        end, CONTROLLER_AUTO_COOKING_ACTION_TIMEOUT)
+        if ok then
+            ControllerAutoCookingRemoveArrayValue(controller_auto_cooking_harvesting_list, target)
+            return true
+        elseif reason ~= "autocook_action_timeout" then
+            return false, reason
+        end
     end
+    return false, "autocook_action_timeout"
 end
 
 local function ControllerAutoCookingDoRummage(inst, target)
     if target == nil or G.BufferedAction == nil or G.ACTIONS == nil then
-        return
+        return false, "autocook_target_lost"
     end
-
-    local act = G.BufferedAction(inst, target, G.ACTIONS.RUMMAGE)
-    while target:IsValid()
-        and target.replica ~= nil
-        and target.replica.container ~= nil
-        and not target.replica.container:IsOpenedBy(inst) do
-
-        ControllerAutoCookingSendActionAndWait(inst, act, target)
+    for attempt = 1, CONTROLLER_AUTO_COOKING_MAX_ATTEMPTS do
+        local active, reason = ControllerAutoCookingCanContinue(inst, target)
+        if not active then return false, reason end
+        local container = target.replica ~= nil and target.replica.container or nil
+        if container == nil then return false, "autocook_target_lost" end
+        if container:IsOpenedBy(inst) then return true end
+        if not container:CanBeOpened() then return false, "autocook_container_closed" end
+        ControllerAutoCookingSendLeftClickAction(inst, G.BufferedAction(inst, target, G.ACTIONS.RUMMAGE), target)
+        local ok
+        ok, reason = ControllerAutoCookingWaitFor(inst, target, function()
+            return container:IsOpenedBy(inst)
+        end, CONTROLLER_AUTO_COOKING_ACTION_TIMEOUT)
+        if ok then
+            ControllerAutoCookingRemoveArrayValue(controller_auto_cooking_harvesting_list, target)
+            return true
+        elseif reason ~= "autocook_action_timeout" then
+            return false, reason
+        end
     end
-    ControllerAutoCookingRemoveArrayValue(controller_auto_cooking_harvesting_list, target)
+    return false, "autocook_action_timeout"
 end
 
 local function ControllerAutoCookingTryWalkTo(inst, target)
@@ -448,11 +569,6 @@ local function ControllerAutoCookingTryWalkTo(inst, target)
         local act = G.BufferedAction(inst, target, G.ACTIONS.WALKTO, nil, pos)
         if not inst:HasTag("moving") and inst:HasTag("idle") then
             ControllerAutoCookingSendLeftClickAction(inst, act)
-            if inst.DoTaskInTime ~= nil then
-                inst:DoTaskInTime(0, function()
-                    ControllerAutoCookingSendLeftClickAction(inst, act, target)
-                end)
-            end
         end
     end
 end
@@ -463,12 +579,16 @@ end
 
 local function ControllerAutoCookingHarvestOnly(inst, endless)
     local function harvest_thread()
-        while inst ~= nil and inst:IsValid() do
+        while controller_auto_cooking_thread ~= nil and IsValidEntity(inst) do
             if endless then
                 local target = G.TheSim ~= nil and G.TheSim:FindEntities(inst:GetPosition().x, 0, inst:GetPosition().z, CONTROLLER_AUTO_COOKING_RANGE, CONTROLLER_AUTO_COOKING_MUST_TAGS, CONTROLLER_AUTO_COOKING_CANT_TAGS) or nil
                 target = target ~= nil and ControllerAutoCookingGetClosestTarget(inst, target, ControllerAutoCookingFindEndlessTarget) or nil
                 if target ~= nil then
-                    ControllerAutoCookingDoHarvest(inst, target)
+                    local ok, reason = ControllerAutoCookingDoHarvest(inst, target)
+                    if not ok then
+                        StopControllerAutoCooking(inst, reason, false)
+                        return
+                    end
                 else
                     ControllerAutoCookingSleep()
                 end
@@ -478,7 +598,11 @@ local function ControllerAutoCookingHarvestOnly(inst, endless)
                     break
                 end
                 if can_harvest then
-                    ControllerAutoCookingDoHarvest(inst, target)
+                    local ok, reason = ControllerAutoCookingDoHarvest(inst, target)
+                    if not ok then
+                        StopControllerAutoCooking(inst, reason, false)
+                        return
+                    end
                 else
                     ControllerAutoCookingTryWalkTo(inst, target)
                     ControllerAutoCookingSleep()
@@ -500,97 +624,133 @@ local function ControllerAutoCookingHarvestOnly(inst, endless)
     end
 end
 
-local function ControllerAutoCookingDoButtonFn(inst, cookware, single)
-    local container = cookware ~= nil and cookware.replica ~= nil and cookware.replica.container or nil
-    local buttoninfo = container ~= nil and container.widget ~= nil and container.widget.buttoninfo or nil
-    if buttoninfo == nil or buttoninfo.fn == nil then
-        return
+local function ControllerAutoCookingHasStarted(inst, cookware)
+    local container = cookware.replica.container
+    local stewer = cookware.components ~= nil and cookware.components.stewer or nil
+    if stewer ~= nil and stewer.IsCooking ~= nil then
+        return stewer:IsCooking() or cookware:HasTag("donecooking")
     end
+    return cookware:HasTag("donecooking")
+        or cookware:HasTag("cooking")
+        or (not container:IsOpenedBy(inst) and not container:CanBeOpened())
+end
 
-    if single then
-        buttoninfo.fn(cookware, inst)
-        return
+local function ControllerAutoCookingDoButtonFn(inst, cookware, items)
+    local container = cookware.replica.container
+    for attempt = 1, CONTROLLER_AUTO_COOKING_MAX_ATTEMPTS do
+        local active, reason = ControllerAutoCookingCanContinue(inst, cookware)
+        if not active then return false, reason end
+        -- A previous request can finish while its acknowledgement is delayed.
+        if attempt > 1 and ControllerAutoCookingHasStarted(inst, cookware) then
+            break
+        end
+        if not container:IsOpenedBy(inst) then
+            local opened
+            opened, reason = ControllerAutoCookingDoRummage(inst, cookware)
+            if not opened then return false, reason end
+        end
+        if not ControllerAutoCookingRecipeReady(cookware, items) then
+            return false, "autocook_recipe_changed"
+        end
+        container.widget.buttoninfo.fn(cookware, inst)
+        local ok
+        ok, reason = ControllerAutoCookingWaitFor(inst, cookware, function()
+            return ControllerAutoCookingHasStarted(inst, cookware)
+        end, CONTROLLER_AUTO_COOKING_ACTION_TIMEOUT)
+        if ok then break end
+        if reason ~= "autocook_action_timeout" then return false, reason end
+        if attempt == CONTROLLER_AUTO_COOKING_MAX_ATTEMPTS then
+            return false, "autocook_cook_timeout"
+        end
     end
-
-    while cookware:IsValid() and container:IsOpenedBy(inst) do
-        buttoninfo.fn(cookware, inst)
-        ControllerAutoCookingSleep()
-    end
-
-    while cookware:IsValid() and container:CanBeOpened() do
-        ControllerAutoCookingSleep()
-    end
-
     if not ControllerAutoCookingTableContains(controller_auto_cooking_harvesting_list, cookware) then
         table.insert(controller_auto_cooking_harvesting_list, cookware)
     end
+    return true
 end
 
-local function ControllerAutoCookingShouldKeepHarvestTarget()
-    return controller_auto_cooking_harvesting_cookware ~= nil
-        and controller_auto_cooking_harvesting_cookware:IsValid()
-        and ControllerAutoCookingCanHarvest(controller_auto_cooking_harvesting_cookware)
-end
-
-local function ControllerAutoCookingTryHarvestWhenFilling(inst, cookware, cookwares)
-    if not controller_auto_cooking_should_harvest then
-        return
-    end
-
-    local harvest_cookware = nil
-    if ControllerAutoCookingShouldKeepHarvestTarget()
-        and controller_auto_cooking_harvesting_cookware:IsNear(cookware, CONTROLLER_AUTO_COOKING_AUTO_CLOSE_RANGE) then
-
-        harvest_cookware = controller_auto_cooking_harvesting_cookware
-    else
-        harvest_cookware = ControllerAutoCookingGetClosestTarget(inst, cookwares, function(target)
-            return target ~= cookware and (ControllerAutoCookingCanHarvest(target) or ControllerAutoCookingCanRummage(target))
-        end)
-    end
-
-    if harvest_cookware ~= nil then
-        controller_auto_cooking_harvesting_cookware = harvest_cookware
-        ControllerAutoCookingDoHarvest(inst, harvest_cookware, true)
-    end
-end
-
-local function ControllerAutoCookingDoFillUpAndCook(inst, cookware, items, cookwares)
+local function ControllerAutoCookingDoFillUpAndCook(inst, cookware, items)
     local container = cookware ~= nil and cookware.replica ~= nil and cookware.replica.container or nil
-    if container == nil then
-        return
-    end
-
-    repeat
-        for i, item in ipairs(items) do
-            ControllerAutoCookingTryHarvestWhenFilling(inst, cookware, cookwares)
-
-            local source_container, slot = ControllerAutoCookingGetItemSlot(inst, item)
-            if source_container ~= nil and slot ~= nil then
-                if ControllerAutoCookingIsCookwareMorph("portablespicer", cookware.prefab) then
-                    source_container:MoveItemFromAllOfSlot(slot, cookware)
-                    ControllerAutoCookingSleep()
-                elseif not container:GetItemInSlot(i) then
-                    repeat
-                        source_container:MoveItemFromAllOfSlot(slot, cookware)
-                        ControllerAutoCookingSleep()
-                    until not cookware:IsValid() or container:GetItemInSlot(i) ~= nil
-                else
-                    ControllerAutoCookingSleep()
-                end
-            else
-                ControllerAutoCookingSleep()
-            end
+    if container == nil then return false, "autocook_target_lost" end
+    if #items ~= container:GetNumSlots() then return false, "autocook_recipe_changed" end
+    local reopens = 0
+    local transfers = 0
+    local function ensure_open()
+        if container:IsOpenedBy(inst) then return true end
+        if reopens >= CONTROLLER_AUTO_COOKING_MAX_REOPENS then
+            return false, "autocook_container_closed"
         end
-    until not cookware:IsValid()
-        or not container:IsOpenedBy(inst)
-        or ControllerAutoCookingHaveEnoughItems(inst, items, {container})
-
-    ControllerAutoCookingDoButtonFn(inst, cookware)
-
-    if ControllerAutoCookingShouldKeepHarvestTarget() then
-        ControllerAutoCookingDoHarvest(inst, controller_auto_cooking_harvesting_cookware)
+        reopens = reopens + 1
+        return ControllerAutoCookingDoRummage(inst, cookware)
     end
-    controller_auto_cooking_harvesting_cookware = nil
+    local function wait_open(test)
+        local ok, reason = ControllerAutoCookingWaitFor(inst, cookware, test,
+            CONTROLLER_AUTO_COOKING_TRANSFER_TIMEOUT, true)
+        if not ok and reason == "autocook_container_closed" then
+            local opened
+            opened, reason = ensure_open()
+            if not opened then return false, reason end
+            ok, reason = ControllerAutoCookingWaitFor(inst, cookware, test,
+                CONTROLLER_AUTO_COOKING_TRANSFER_TIMEOUT, true)
+        end
+        return ok, reason == "autocook_action_timeout" and "autocook_fill_timeout" or reason
+    end
+    while true do
+        local active, reason = ControllerAutoCookingCanContinue(inst, cookware)
+        if not active then return false, reason end
+        local opened
+        opened, reason = ensure_open()
+        if not opened then return false, reason end
+        local ready
+        ready, reason = wait_open(function() return ControllerAutoCookingReplicaReady(container) end)
+        if not ready then return false, reason end
+        local missing
+        missing, reason = ControllerAutoCookingRecipeState(container, items)
+        if missing == nil then return false, reason end
+        if #missing == 0 then
+            return ControllerAutoCookingDoButtonFn(inst, cookware, items)
+        end
+        local item = missing[1]
+        local source, slot
+        ready, reason = wait_open(function()
+            -- The previous stack/slot may have changed while waiting for sync.
+            source, slot = ControllerAutoCookingGetItemSlot(inst, item)
+            return source == nil or (ControllerAutoCookingReplicaReady(source)
+                and ControllerAutoCookingReplicaReady(container))
+        end)
+        if not ready then return false, reason end
+        if source == nil or slot == nil then return false, "autocook_missing_items" end
+        local before = #missing
+        local current = ControllerAutoCookingRecipeState(container, items)
+        if current == nil or #current ~= before or current[1].prefab ~= item.prefab then
+            return false, "autocook_recipe_changed"
+        end
+        transfers = transfers + 1
+        if transfers > #items then return false, "autocook_recipe_changed" end
+        if source.MoveItemFromCountOfSlot ~= nil then
+            source:MoveItemFromCountOfSlot(slot, cookware, 1)
+        elseif source.MoveItemFromAllOfSlot ~= nil then
+            source:MoveItemFromAllOfSlot(slot, cookware)
+        else
+            return false, "autocook_missing_items"
+        end
+        local function arrived()
+            if not ControllerAutoCookingReplicaReady(container)
+                or not ControllerAutoCookingReplicaReady(source) then
+                return false
+            end
+            local remaining = ControllerAutoCookingRecipeState(container, items)
+            -- A mismatch is handled before another transfer can be sent.
+            return remaining == nil or #remaining < before
+        end
+        -- Preserve an in-flight transfer while recovering an accidental close.
+        local ok
+        ok, reason = wait_open(arrived)
+        if not ok then
+            -- Do not resend an unacknowledged item transfer: it may still arrive.
+            return false, reason == "autocook_action_timeout" and "autocook_fill_timeout" or reason
+        end
+    end
 end
 
 local function ControllerAutoCookingGetClosestValidCookware(inst, cookwares, actioncheck, container, cant_cookwares)
@@ -602,35 +762,48 @@ local function ControllerAutoCookingGetClosestValidCookware(inst, cookwares, act
 end
 
 local function ControllerAutoCookingAutoCooking(inst, items, cookwares)
+    local function pause(cookware, reason)
+        print("[AQ AutoCooking] stopped reason=" .. tostring(reason) .. " cookware=" .. tostring(cookware ~= nil and cookware.prefab or nil))
+        StopControllerAutoCooking(inst, reason or "autocook_stop", false)
+    end
+    local function with_pot(containers, cookware)
+        local replica = cookware ~= nil and cookware.replica ~= nil and cookware.replica.container or nil
+        if replica ~= nil and replica:IsOpenedBy(inst) then
+            containers[#containers + 1] = replica
+        end
+        return containers
+    end
     local function cooking_thread()
-        while inst ~= nil and inst:IsValid() do
+        while controller_auto_cooking_thread ~= nil and IsValidEntity(inst) do
             local cookware = nil
-            for container in pairs(ControllerAutoCookingGetOpenContainers(inst)) do
-                local container_replica = container.replica ~= nil and container.replica.container or nil
-                if container_replica ~= nil and container_replica.type == "cooker" then
-                    if ControllerAutoCookingHaveEnoughItems(inst, items, {container_replica}) then
-                        ControllerAutoCookingDoButtonFn(inst, container)
-                    else
-                        cookware = container
-                    end
+            for candidate in pairs(ControllerAutoCookingGetOpenContainers(inst)) do
+                local container = candidate.replica ~= nil and candidate.replica.container or nil
+                if container ~= nil and container.type == "cooker"
+                    and ControllerAutoCookingTableContains(cookwares, candidate) then
+                    cookware = candidate
                     break
                 end
             end
 
             local opened_container = nil
-            if not ControllerAutoCookingHaveEnoughItems(inst, items, ControllerAutoCookingGetDefaultCheckingContainers(inst, true)) then
-                for container in pairs(ControllerAutoCookingGetOpenContainers(inst)) do
-                    local container_replica = container.replica ~= nil and container.replica.container or nil
-                    if container_replica ~= nil and container_replica.type == "chest" then
-                        local checking_containers = ControllerAutoCookingGetDefaultCheckingContainers(inst, true)
-                        table.insert(checking_containers, container_replica)
-                        if ControllerAutoCookingHaveEnoughItems(inst, items, checking_containers) then
-                            opened_container = container
+            local checking = with_pot(ControllerAutoCookingGetDefaultCheckingContainers(inst, true), cookware)
+            if not ControllerAutoCookingHaveEnoughItems(inst, items, checking) then
+                for candidate in pairs(ControllerAutoCookingGetOpenContainers(inst)) do
+                    local container = candidate.replica ~= nil and candidate.replica.container or nil
+                    if container ~= nil and container.type == "chest" then
+                        local available = with_pot(ControllerAutoCookingGetDefaultCheckingContainers(inst, true), cookware)
+                        available[#available + 1] = container
+                        if ControllerAutoCookingHaveEnoughItems(inst, items, available) then
+                            opened_container = candidate
                             break
                         end
                     end
                 end
                 if opened_container == nil then
+                    if cookware ~= nil and not cookware.replica.container:IsEmpty() then
+                        pause(cookware, "autocook_missing_items")
+                        return
+                    end
                     break
                 end
             end
@@ -641,32 +814,38 @@ local function ControllerAutoCookingAutoCooking(inst, items, cookwares)
                     ControllerAutoCookingTryWalkTo(inst, ControllerAutoCookingGetHarvestTarget(inst))
                     ControllerAutoCookingSleep()
                     cookware = ControllerAutoCookingGetClosestValidCookware(inst, cookwares, true, opened_container)
-                until cookware ~= nil or controller_auto_cooking_thread == nil
+                until cookware ~= nil or controller_auto_cooking_thread == nil or not IsValidEntity(inst)
             end
-
+            if controller_auto_cooking_thread == nil then return end
             if cookware == nil then
                 break
+            elseif ControllerAutoCookingCanHarvest(cookware) then
+                local ok, reason = ControllerAutoCookingDoHarvest(inst, cookware)
+                if not ok then pause(cookware, reason) return end
             elseif ControllerAutoCookingCanRummage(cookware) then
-                if not ControllerAutoCookingHaveEnoughItems(inst, items) then
-                    break
+                local ok, reason = ControllerAutoCookingDoRummage(inst, cookware)
+                if not ok then pause(cookware, reason) return end
+                local container = cookware.replica.container
+                if ControllerAutoCookingRecipeState(container, items) == nil then
+                    ok, reason = ControllerAutoCookingTakeOutItemsInCookware(inst, cookware)
+                    if not ok then pause(cookware, reason) return end
                 end
-                ControllerAutoCookingDoRummage(inst, cookware)
-                if not ControllerAutoCookingHaveEnoughItems(inst, items) then
-                    break
-                end
-                if not ControllerAutoCookingTakeOutItemsInCookware(inst, cookware) then
-                    StopControllerAutoCooking(inst, "autocook_stop", false)
+                -- Existing matching ingredients count toward this batch.
+                local available = with_pot(ControllerAutoCookingGetDefaultCheckingContainers(inst), cookware)
+                if not ControllerAutoCookingHaveEnoughItems(inst, items, available) then
+                    pause(cookware, "autocook_missing_items")
                     return
                 end
-                ControllerAutoCookingDoFillUpAndCook(inst, cookware, items, cookwares)
-            elseif ControllerAutoCookingCanHarvest(cookware) then
-                ControllerAutoCookingDoHarvest(inst, cookware)
+                ok, reason = ControllerAutoCookingDoFillUpAndCook(inst, cookware, items)
+                if not ok then pause(cookware, reason) return end
             else
                 ControllerAutoCookingSleep()
             end
         end
 
-        ControllerAutoCookingHarvestOnly(inst, false)
+        if controller_auto_cooking_thread ~= nil then
+            ControllerAutoCookingHarvestOnly(inst, false)
+        end
     end
 
     if inst ~= nil and inst.StartThread ~= nil then
@@ -686,9 +865,7 @@ local function ControllerAutoCookingCheckCookwareItems(inst)
             and controller_auto_cooking_supported_cookwares[container.prefab]
             and valid then
 
-            for _, item in pairs(container_replica:GetItems()) do
-                table.insert(item_list, item)
-            end
+            item_list = ControllerAutoCookingSnapshotRecipe(container_replica)
             return item_list, ControllerAutoCookingIsCookwareMorph("portablespicer", container.prefab) and CONTROLLER_AUTO_COOKING_SEASONING or CONTROLLER_AUTO_COOKING_COOKING, container
         end
     end
@@ -776,14 +953,9 @@ local function ControllerAutoCookingRememberRecipeFromCookware(cookware)
         return
     end
 
-    local items = {}
-    for _, item in pairs(container:GetItems()) do
-        if item ~= nil and item.prefab ~= nil then
-            table.insert(items, {prefab = item.prefab})
-        end
-    end
+    local items = ControllerAutoCookingSnapshotRecipe(container)
 
-    if #items > 0 then
+    if #items > 0 and ControllerAutoCookingRecipeReady(cookware, items) then
         controller_auto_cooking_last_recipe = items
         controller_auto_cooking_last_recipe_type = ControllerAutoCookingIsCookwareMorph("portablespicer", cookware.prefab) and CONTROLLER_AUTO_COOKING_SEASONING or CONTROLLER_AUTO_COOKING_COOKING
     end

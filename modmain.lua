@@ -1,6 +1,7 @@
 local G = GLOBAL
 
 local TRIGGER_BUTTON = GetModConfigData("trigger_button") or "both"
+local ALT_ACTION_BUTTON = GetModConfigData("alt_action_button") == "lb" and "lb" or "rb"
 local CONTROLLER_PRESET_CONFIG = "switch_tested"
 
 local function IsConfigEnabled(value)
@@ -20,10 +21,14 @@ local ENABLE_DEPLOY_PREVIEW_CONFIRM = IsConfigEnabledDefaultTrue(GetModConfigDat
 local ENABLE_BATCH_CRAFT = IsConfigEnabledDefaultTrue(GetModConfigData("enable_batch_craft"))
 local ENABLE_ANNOUNCE = IsConfigEnabledDefaultTrue(GetModConfigData("enable_announce"))
 local ENABLE_GEOMETRIC_BYPASS = IsConfigEnabledDefaultTrue(GetModConfigData("enable_geometric_bypass"))
-local ENABLE_SHOWME_BRIDGE = IsConfigEnabledDefaultTrue(GetModConfigData("enable_showme_bridge"))
-local ENABLE_SHOWME_BRIDGE_DEBUG = IsConfigEnabled(GetModConfigData("enable_showme_bridge_debug"))
-local SHOWME_INVENTORY_Y_OFFSET = GetModConfigData("showme_inventory_y_offset") or 0
-local SHOWME_WORLD_Y_OFFSET = GetModConfigData("showme_world_y_offset") or 0
+local ENABLE_TARGET_CYCLE = IsConfigEnabledDefaultTrue(GetModConfigData("enable_target_cycle"))
+local REMEMBER_ARRAY_SETTINGS = IsConfigEnabledDefaultTrue(GetModConfigData("remember_array_settings"))
+
+local CONTROLLER_SETTINGS = require("controller_settings")({
+    G = G,
+    REMEMBER = REMEMBER_ARRAY_SETTINGS,
+    INITIAL_TILL_RADIUS = GetModConfigData("till_search_radius"),
+})
 
 local function IsControllerButtonDebugEnabled()
     return IsConfigEnabled(GetModConfigData("controller_button_debug"))
@@ -33,6 +38,7 @@ local COMMON = require("common")({
     G = G,
     CONTROLLER_PRESET_CONFIG = CONTROLLER_PRESET_CONFIG,
     ENABLE_GEOMETRIC_BYPASS = ENABLE_GEOMETRIC_BYPASS,
+    ALT_ACTION_BUTTON = ALT_ACTION_BUTTON,
 })
 
 local UNSELECTABLE_TAGS = COMMON.UNSELECTABLE_TAGS
@@ -51,6 +57,7 @@ local WithGeometricSnapBypassed = COMMON.WithGeometricSnapBypassed
 local IsGeometricBypassActive = COMMON.IsGeometricBypassActive
 local IsActualLeftShoulderPressed = COMMON.IsActualLeftShoulderPressed
 local IsActualRightShoulderPressed = COMMON.IsActualRightShoulderPressed
+local IsBatchAltModifierPressed = COMMON.IsBatchAltModifierPressed
 local IsControllerBuildControl = COMMON.IsControllerBuildControl
 local IsControllerCraftingMenuOpen = COMMON.IsControllerCraftingMenuOpen
 local IsControllerInspectControl = COMMON.IsControllerInspectControl
@@ -88,6 +95,7 @@ G.AQ_CONTROLLER_BATCH_CRAFT = require("batch_craft")({
 -- Controller auto cooking: isolated from modmain to keep the main chunk below Lua 5.1 local limits.
 G.AQ_CONTROLLER_AUTO_COOKING = require("auto_cooking")({
     G = G,
+    AUTO_COOKING_RANGE = GetModConfigData("auto_cooking_range"),
     SafeRawGet = SafeRawGet,
     SafePCall = SafePCall,
     IsValidEntity = IsValidEntity,
@@ -102,6 +110,9 @@ G.AQ_CONTROLLER_AUTO_COOKING = require("auto_cooking")({
 
 G.AQ_CONTROLLER_DEPLOY = require("deploy")({
     G = G,
+    SETTINGS = CONTROLLER_SETTINGS,
+    IsBatchAltModifierPressed = IsBatchAltModifierPressed,
+    ALT_ACTION_BUTTON = ALT_ACTION_BUTTON,
     ENABLE_CONTROLLER_DEPLOY = ENABLE_CONTROLLER_DEPLOY,
     ENABLE_DEPLOY_PREVIEW_CONFIRM = ENABLE_DEPLOY_PREVIEW_CONFIRM,
     ENABLE_GEOMETRIC_BYPASS = ENABLE_GEOMETRIC_BYPASS,
@@ -139,6 +150,7 @@ G.AQ_CONTROLLER_ANNOUNCE = require("announce")({
 })
 G.AQ_CONTROLLER_ACTION_QUEUE = require("action_queue")({
     G = G,
+    IsBatchAltModifierPressed = IsBatchAltModifierPressed,
     ENABLE_CONTROLLER_ACTION_QUEUE = ENABLE_CONTROLLER_ACTION_QUEUE,
     ENABLE_CONTROLLER_DEPLOY = ENABLE_CONTROLLER_DEPLOY,
     UNSELECTABLE_TAGS = UNSELECTABLE_TAGS,
@@ -158,7 +170,6 @@ G.AQ_CONTROLLER_ACTION_QUEUE = require("action_queue")({
     RestoreControllerGeometricBypass = RestoreControllerGeometricBypass,
     ForceRestoreGeometricSnapBypass = ForceRestoreGeometricSnapBypass,
     IsActualLeftShoulderPressed = IsActualLeftShoulderPressed,
-    IsActualRightShoulderPressed = IsActualRightShoulderPressed,
     IsGeometricBypassActive = IsGeometricBypassActive,
     IsControllerActive = IsControllerActive,
 })
@@ -170,19 +181,15 @@ G.AQ_CONTROLLER_BUTTON_DEBUG = require("button_debug")({
     SayByPlayer = SayByPlayer,
     Text = Text,
 })
-G.AQ_CONTROLLER_SHOWME_BRIDGE = require("showme_bridge")({
+G.AQ_CONTROLLER_TARGET_CYCLE = ENABLE_TARGET_CYCLE and require("target_cycle")({
     G = G,
-    ENABLE_SHOWME_BRIDGE = ENABLE_SHOWME_BRIDGE,
-    ENABLE_SHOWME_BRIDGE_DEBUG = ENABLE_SHOWME_BRIDGE_DEBUG,
-    SHOWME_INVENTORY_Y_OFFSET = SHOWME_INVENTORY_Y_OFFSET,
-    SHOWME_WORLD_Y_OFFSET = SHOWME_WORLD_Y_OFFSET,
-    AddClassPostConstruct = AddClassPostConstruct,
-    AddPlayerPostInit = AddPlayerPostInit,
+    SafeRawGet = SafeRawGet,
     SafePCall = SafePCall,
+    IsValidEntity = IsValidEntity,
+    IsActualRightShoulderPressed = IsActualRightShoulderPressed,
     IsControllerCraftingMenuOpen = IsControllerCraftingMenuOpen,
-    NoteControllerActivity = NoteControllerActivity,
     IsControllerActive = IsControllerActive,
-})
+}) or nil
 G.AQ_CONTROLLER_PATCH = require("controller_patch")({
     G = G,
     TRIGGER_BUTTON = TRIGGER_BUTTON,

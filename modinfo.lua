@@ -1,7 +1,7 @@
 name = "Action Queue Controller Compat"
-description = "手柄行为队列兼容层：左肩键+A 批量主动作/批量放置，右肩键+B 批量副动作，右肩键+RT 批量制作，双击检查键宣告，B 可取消当前批量预览或队列。已加入大功能开关与集中提示文本；"
+description = "手柄行为队列兼容层：LB+A 批量主动作/放置，RB+B 或 LB+B 批量副动作/耕地，RB+RT 批量制作/做饭，双击检查键宣告。支持做饭范围、耕地范围快捷切换和阵列设置记忆。"
 author = "Scarlet"
-version = "1.2.3"
+version = "1.3.2"
 
 
 icon_atlas = "modicon.xml"
@@ -20,21 +20,33 @@ configuration_options =
 {
     {
         name = "trigger_button",
-        label = "批量目标动作触发键",
-        hover = "选择是否启用左肩键+A 主动作队列、右肩键+B 副动作队列，或两者都启用。",
+        label = "批量目标动作入口",
+        hover = "选择启用主动作、副动作或两者。副动作组合键由下方设置决定。",
         options =
         {
-            {description = "仅左肩键+A", data = "action", hover = "只启用批量主动作。"},
-            {description = "仅右肩键+B", data = "alt", hover = "只启用批量副动作。"},
-            {description = "左肩键+A / 右肩键+B", data = "both", hover = "同时启用批量主动作和批量副动作。"},
+            {description = "仅批量主动作", data = "action", hover = "只启用 LB+A 批量主动作。"},
+            {description = "仅批量副动作", data = "alt", hover = "只启用选定组合键的批量副动作。"},
+            {description = "主动作和副动作", data = "both", hover = "同时启用批量主动作和批量副动作。"},
         },
         default = "both",
     },
 
     {
+        name = "alt_action_button",
+        label = "批量副动作组合键",
+        hover = "选择批量副动作使用的物理肩键，批量耕地跟随此设置。B 单键仍用于取消队列。",
+        options =
+        {
+            {description = "RB+B（右肩键+B）", data = "rb"},
+            {description = "LB+B（左肩键+B）", data = "lb"},
+        },
+        default = "rb",
+    },
+
+    {
         name = "enable_controller_action_queue",
         label = "启用批量目标动作",
-        hover = "启用左肩键+A 主动作队列、右肩键+B 副动作队列。关闭后不影响批量放置/种植。",
+        hover = "启用 LB+A 主动作队列和选定组合键的副动作队列。关闭后不影响批量放置/种植/耕地。",
         options =
         {
             {description = "开启", data = true},
@@ -45,8 +57,8 @@ configuration_options =
 
     {
         name = "enable_controller_deploy",
-        label = "启用批量放置/种植",
-        hover = "启用左肩键+A 的批量放置、种植、阵列预览和阵列设置切换。",
+        label = "启用批量放置/种植/耕地",
+        hover = "启用批量放置、种植、耕地、阵列预览和设置快捷切换。",
         options =
         {
             {description = "开启", data = true},
@@ -80,6 +92,47 @@ configuration_options =
     },
 
     {
+        name = "auto_cooking_range",
+        label = "自动做饭搜索范围",
+        hover = "设置自动做饭和持续收锅搜索锅具的半径，单位为游戏距离。不会扩大打开箱子的供料距离。",
+        options =
+        {
+            {description = "4", data = 4},
+            {description = "6（默认）", data = 6},
+            {description = "8", data = 8},
+            {description = "12", data = 12},
+        },
+        default = 6,
+    },
+
+    {
+        name = "till_search_radius",
+        label = "初始耕地范围",
+        hover = "从起始地皮中心搜索农田。手持锄头且站在农田上时，RB+方向键上循环切换范围。修改此配置会覆盖记忆中的耕地范围。",
+        options =
+        {
+            {description = "仅脚下地皮", data = 0},
+            {description = "半径4", data = 4},
+            {description = "半径8", data = 8},
+            {description = "半径12", data = 12},
+            {description = "半径16（默认）", data = 16},
+        },
+        default = 16,
+    },
+
+    {
+        name = "remember_array_settings",
+        label = "记住上次阵列设置",
+        hover = "在此客户端跨世界记住放置/种植的模式和大小、耕地模式和范围。关闭后不读取或保存记忆，每次进入游戏使用初始设置。",
+        options =
+        {
+            {description = "开启", data = true},
+            {description = "关闭", data = false},
+        },
+        default = true,
+    },
+
+    {
         name = "enable_announce",
         label = "启用双击检查键宣告",
         hover = "启用双击检查键宣告环境目标信息。关闭后检查键交回原版检查逻辑。",
@@ -92,49 +145,15 @@ configuration_options =
     },
 
     {
-        name = "enable_showme_bridge",
-        label = "启用 ShowMe 手柄提示",
-        hover = "启用后，使用手柄选中物品栏物品或环境目标时，显示 ShowMe 的物品信息。",
+        name = "enable_target_cycle",
+        label = "启用手柄目标切换",
+        hover = "启用后，按住 RB 并向左/右拨动左摇杆，可以在近距离或堆叠的可交互目标之间切换。",
         options =
         {
             {description = "开启", data = true},
             {description = "关闭", data = false},
         },
         default = true,
-    },
-
-    {
-        name = "showme_inventory_y_offset",
-        label = "ShowMe物品栏提示高度",
-        hover = "调整手柄选中物品栏物品时，ShowMe提示文本的上下位置。正数向上，负数向下。",
-        options =
-        {
-            {description = "下移80", data = -80},
-            {description = "下移40", data = -40},
-            {description = "下移20", data = -20},
-            {description = "默认", data = 0},
-            {description = "上移20", data = 20},
-            {description = "上移40", data = 40},
-            {description = "上移80", data = 80},
-        },
-        default = 0,
-    },
-
-    {
-        name = "showme_world_y_offset",
-        label = "ShowMe环境提示高度",
-        hover = "调整手柄选中环境目标时，ShowMe提示文本的上下位置。正数向上，负数向下。",
-        options =
-        {
-            {description = "下移80", data = -80},
-            {description = "下移40", data = -40},
-            {description = "下移20", data = -20},
-            {description = "默认", data = 0},
-            {description = "上移20", data = 20},
-            {description = "上移40", data = 40},
-            {description = "上移80", data = 80},
-        },
-        default = 0,
     },
 
     {

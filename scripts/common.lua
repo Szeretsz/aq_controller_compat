@@ -2,6 +2,7 @@ local function MakeCommon(deps)
 local G = deps.G
 local CONTROLLER_PRESET_CONFIG = deps.CONTROLLER_PRESET_CONFIG
 local ENABLE_GEOMETRIC_BYPASS = deps.ENABLE_GEOMETRIC_BYPASS
+local ALT_ACTION_BUTTON = deps.ALT_ACTION_BUTTON
 
 local UNSELECTABLE_TAGS = {"DECOR", "FX", "INLIMBO", "NOCLICK", "player"}
 local ANNOUNCE_SKIP_TAGS = {"DECOR", "FX", "INLIMBO", "NOCLICK"}
@@ -37,16 +38,23 @@ local TEXT =
     deploy_interrupt_cleanup = "移动打断：已停止批量操作并恢复几何吸附",
     deploy_cancel = "B键取消：已停止批量操作并恢复几何吸附",
 
-    till_setting_summary = "耕地模式：{mode}",
-    till_preview_summary = "{prefix}耕地 {mode} 点位={total}{shown}；再次按右肩键+B确认",
-    till_preview_summary_auto = "{prefix}耕地 {mode} 点位={total}{shown}",
+    till_setting_summary = "耕地设置：{mode} 范围={range}",
+    till_range_current_tile = "仅脚下地皮",
+    till_range_radius = "半径{radius}",
+    till_preview_summary = "{prefix}耕地 {mode} 范围={range} 地皮={tiles} 点位={total}{shown}；再次按{combo}确认",
+    till_preview_summary_auto = "{prefix}耕地 {mode} 范围={range} 地皮={tiles} 点位={total}{shown}",
     till_preview_confirm = "耕地预览：已确认，开始执行",
     till_preview_failed = "耕地预览：无法生成点位",
-    till_prepare = "批量耕地：{mode} 0/{total}，准备点位",
-    till_begin = "批量耕地：开始执行 0/{total}",
-    till_progress = "批量耕地：{done}/{total}",
-    till_done = "批量耕地完成：发送={sent} 跳过={skipped}",
+    till_prepare = "批量耕地：{mode} 地皮={tiles} 点位={total}，准备执行",
+    till_begin = "批量耕地：开始处理 {tiles} 块地皮，点位={total}",
+    till_progress = "批量耕地：已耕={done} 跳过={skipped} 总点位={total} 已处理地皮={tiles_done}/{tiles}",
+    till_tile_progress = "批量耕地：已处理地皮 {done}/{total}，已耕={tilled} 跳过={skipped}",
+    till_done = "批量耕地完成：地皮={tiles} 已耕={sent} 跳过={skipped}（含超时点={failed}）",
     till_stop = "批量耕地中止：{reason}",
+    till_stop_player = "角色无效、死亡或已变为幽灵",
+    till_stop_tool = "没有可用的耕地工具",
+    till_stop_api = "耕地动作接口不可用",
+    till_tile_timeout = "批量耕地：当前地皮动作超时，跳过剩余点位并继续下一块",
 
     plant_stage_prepare = "阶段0/4：准备圆形密铺",
     plant_stage_points = "点位={total} 间距={spacing}",
@@ -100,6 +108,14 @@ local TEXT =
     autocook_no_masterchef = "自动做饭：没有大厨标签",
     autocook_harvest = "自动做饭：材料不足，进入收获模式",
     autocook_harvest_endless = "自动做饭：进入无尽收获模式",
+    autocook_target_lost = "自动做饭：人物或锅具已不可用，已停止",
+    autocook_container_closed = "自动做饭：锅已关闭且无法恢复，已停止，锅内材料保留",
+    autocook_recipe_changed = "自动做饭：锅内材料或配方不匹配，已停止，请检查锅内食材",
+    autocook_missing_items = "自动做饭：缺少配方材料，已停止，锅内材料保留",
+    autocook_fill_timeout = "自动做饭：等待放料确认超时，已停止，请检查锅内食材",
+    autocook_cook_timeout = "自动做饭：未确认开煮，已停止，锅内材料保留",
+    autocook_action_timeout = "自动做饭：等待锅具响应超时，已停止",
+    autocook_no_space = "自动做饭：背包已满，无法清空锅，已停止",
 
     sculpt_no_table = "附近没有陶轮",
     sculpt_no_rocks = "石头不足，陶轮雕像需要 rocks",
@@ -581,6 +597,13 @@ local function IsActualRightShoulderPressed()
     return IsControlPressedByNames(GetPresetControls("right_shoulder"))
 end
 
+local function IsBatchAltModifierPressed()
+    if ALT_ACTION_BUTTON == "lb" then
+        return IsActualLeftShoulderPressed()
+    end
+    return IsActualRightShoulderPressed()
+end
+
 
 local function IsControlValueInNames(control, names)
     if control == nil or names == nil then
@@ -923,6 +946,7 @@ return {
     end,
     IsActualLeftShoulderPressed = IsActualLeftShoulderPressed,
     IsActualRightShoulderPressed = IsActualRightShoulderPressed,
+    IsBatchAltModifierPressed = IsBatchAltModifierPressed,
     IsControllerBuildControl = IsControllerBuildControl,
     IsControllerCraftingMenuOpen = IsControllerCraftingMenuOpen,
     IsControllerAnnounceModifierPressed = IsControllerAnnounceModifierPressed,

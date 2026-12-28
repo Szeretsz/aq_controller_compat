@@ -1,5 +1,8 @@
 local function MakeControllerDeploy(deps)
 local G = deps.G
+local SETTINGS = deps.SETTINGS
+local IsBatchAltModifierPressed = deps.IsBatchAltModifierPressed
+local ALT_ACTION_COMBO = deps.ALT_ACTION_BUTTON == "lb" and "LB+B" or "RB+B"
 local ENABLE_CONTROLLER_DEPLOY = deps.ENABLE_CONTROLLER_DEPLOY
 local ENABLE_DEPLOY_PREVIEW_CONFIRM = deps.ENABLE_DEPLOY_PREVIEW_CONFIRM ~= false
 local ENABLE_GEOMETRIC_BYPASS = deps.ENABLE_GEOMETRIC_BYPASS
@@ -41,13 +44,16 @@ local TILL_TOOL_PREFABS =
 {
     farm_hoe = true,
     golden_farm_hoe = true,
+    fumarole_farm_hoe = true,
     shovel_lunarplant = true,
 }
 local FARM_3X3_SPACING = 4 / 3
+local CONTROLLER_TILL_RADII = {0, 4, 8, 12, 16}
+local CONTROLLER_TILL_POINT_TOLERANCE = 0.01
+local CONTROLLER_TILL_ACTION_TIMEOUT = 8
+local CONTROLLER_TILL_ACTION_ATTEMPTS = 2
+local CONTROLLER_TILL_POLL_INTERVAL = 0.1
 
-local controller_deploy_size_index = 1
-local controller_deploy_mode_index = 1
-local controller_till_mode_index = 1
 local controller_deploy_last_tap_time = 0
 local controller_deploy_last_tap_prefab = nil
 local controller_deploy_last_setting_time = 0
@@ -159,7 +165,29 @@ local function IsWallOrFenceDeployItem(item)
 end
 
 local function GetControllerDeploySize()
-    return CONTROLLER_DEPLOY_SIZES[controller_deploy_size_index] or 2
+    return SETTINGS.Get("deploy_size")
+end
+
+local function GetControllerTillRadius()
+    return SETTINGS.Get("till_radius")
+end
+
+local function GetControllerTillRangeText(radius)
+    if radius == 0 then return Text("till_range_current_tile") end
+    return Text("till_range_radius", {radius = radius})
+end
+
+local function ShiftSetting(key, options, step)
+    local current = SETTINGS.Get(key)
+    local index = 1
+    for i, option in ipairs(options) do
+        if (type(option) == "table" and option.key or option) == current then
+            index = i
+            break
+        end
+    end
+    local next_option = options[(index - 1 + step) % #options + 1]
+    SETTINGS.Set(key, type(next_option) == "table" and next_option.key or next_option)
 end
 
 local function IsControllerDeployActionControl(control)
@@ -200,11 +228,17 @@ local function NoteControllerDeployControl(control, down)
 end
 
 local function GetControllerDeployMode()
-    return CONTROLLER_DEPLOY_MODES[controller_deploy_mode_index] or CONTROLLER_DEPLOY_MODES[1]
+    for _, mode in ipairs(CONTROLLER_DEPLOY_MODES) do
+        if mode.key == SETTINGS.Get("deploy_mode") then return mode end
+    end
+    return CONTROLLER_DEPLOY_MODES[1]
 end
 
 local function GetControllerTillMode()
-    return CONTROLLER_TILL_MODES[controller_till_mode_index] or CONTROLLER_TILL_MODES[1]
+    for _, mode in ipairs(CONTROLLER_TILL_MODES) do
+        if mode.key == SETTINGS.Get("till_mode") then return mode end
+    end
+    return CONTROLLER_TILL_MODES[1]
 end
 
 local function GetControllerDeployText()
@@ -232,7 +266,9 @@ local function SayControllerDeploySetting(inst)
 end
 
 local function SayControllerTillSetting(inst)
-    SayByPlayer(inst, Text("till_setting_summary", {mode = GetControllerTillText()}))
+    SayByPlayer(inst, Text("till_setting_summary", {
+        mode = GetControllerTillText(), range = GetControllerTillRangeText(GetControllerTillRadius()),
+    }))
 end
 
 local function ShiftDeploySize(pc, step)
@@ -242,18 +278,12 @@ local function ShiftDeploySize(pc, step)
     end
     controller_deploy_last_setting_time = now
 
-    local count = #CONTROLLER_DEPLOY_SIZES
-    controller_deploy_size_index = controller_deploy_size_index + step
-
-    if controller_deploy_size_index < 1 then
-        controller_deploy_size_index = count
-    elseif controller_deploy_size_index > count then
-        controller_deploy_size_index = 1
-    end
+    ShiftSetting("deploy_size", CONTROLLER_DEPLOY_SIZES, step)
 
     SayControllerDeploySetting(pc ~= nil and pc.inst or nil)
     if controller_deploy_preview ~= nil
         and controller_deploy_preview.plan ~= nil
+        and not controller_deploy_preview.executing
         and controller_deploy_preview.plan.action_type ~= "till"
         and RefreshControllerDeployPreview ~= nil then
 
@@ -269,18 +299,12 @@ local function ShiftDeployMode(pc, step)
     end
     controller_deploy_last_setting_time = now
 
-    local count = #CONTROLLER_DEPLOY_MODES
-    controller_deploy_mode_index = controller_deploy_mode_index + step
-
-    if controller_deploy_mode_index < 1 then
-        controller_deploy_mode_index = count
-    elseif controller_deploy_mode_index > count then
-        controller_deploy_mode_index = 1
-    end
+    ShiftSetting("deploy_mode", CONTROLLER_DEPLOY_MODES, step)
 
     SayControllerDeploySetting(pc ~= nil and pc.inst or nil)
     if controller_deploy_preview ~= nil
         and controller_deploy_preview.plan ~= nil
+        and not controller_deploy_preview.executing
         and controller_deploy_preview.plan.action_type ~= "till"
         and RefreshControllerDeployPreview ~= nil then
 
@@ -296,21 +320,34 @@ local function ShiftTillMode(pc, step)
     end
     controller_deploy_last_setting_time = now
 
-    local count = #CONTROLLER_TILL_MODES
-    controller_till_mode_index = controller_till_mode_index + step
-
-    if controller_till_mode_index < 1 then
-        controller_till_mode_index = count
-    elseif controller_till_mode_index > count then
-        controller_till_mode_index = 1
-    end
+    ShiftSetting("till_mode", CONTROLLER_TILL_MODES, step)
 
     SayControllerTillSetting(pc ~= nil and pc.inst or nil)
     if controller_deploy_preview ~= nil
         and controller_deploy_preview.plan ~= nil
+        and not controller_deploy_preview.executing
         and controller_deploy_preview.plan.action_type == "till"
         and RefreshControllerTillPreview ~= nil then
 
+        RefreshControllerTillPreview(pc, true)
+    end
+    return true
+end
+
+local function ShiftTillRadius(pc, step)
+    local now = G.GetTime ~= nil and G.GetTime() or 0
+    if now - controller_deploy_last_setting_time < CONTROLLER_DEPLOY_SETTING_COOLDOWN then
+        return true
+    end
+    controller_deploy_last_setting_time = now
+
+    ShiftSetting("till_radius", CONTROLLER_TILL_RADII, step)
+    SayControllerTillSetting(pc ~= nil and pc.inst or nil)
+    if controller_deploy_preview ~= nil
+        and controller_deploy_preview.plan ~= nil
+        and not controller_deploy_preview.executing
+        and controller_deploy_preview.plan.action_type == "till"
+        and RefreshControllerTillPreview ~= nil then
         RefreshControllerTillPreview(pc, true)
     end
     return true
@@ -384,6 +421,15 @@ local function GetControllerDeploySpacing(item)
     end
 
     return 1
+end
+
+local function RoundControllerGridSpacing(spacing)
+    local nearest_half = math.floor(spacing * 2 + 0.5) / 2
+    -- Avoid rounding a nominal half-unit value up because of floating point noise.
+    if nearest_half > 0 and math.abs(spacing - nearest_half) < 0.0000001 then
+        return nearest_half
+    end
+    return math.ceil(spacing * 2) / 2
 end
 
 local function IsDeployableActiveItem(item, inst)
@@ -906,7 +952,7 @@ local function IsControllerBatchPlantingItem(item)
         return false
     end
 
-    -- 只把“种植类部署物”切到圆形批量种植专用流程；墙、地皮、陷阱等保持原逻辑。
+    -- 种植物使用原计划坐标；墙、地皮、陷阱等保留各自的部署逻辑。
     if ItemHasTag(item, "groundtile")
         or ItemHasTag(item, "wallbuilder")
         or ItemHasTag(item, "fencebuilder")
@@ -971,7 +1017,7 @@ local function DeployControllerItemNoSnap(aq, inst, pos, item)
     local inventoryitem = active_item.replica ~= nil and active_item.replica.inventoryitem or nil
     if inventoryitem == nil or inventoryitem.CanDeploy == nil or not inventoryitem:CanDeploy(pos, nil, inst) then
         RestoreGeometricBypass()
-        return false
+        return false, "blocked"
     end
 
     if G.BufferedAction == nil or G.ACTIONS == nil or G.ACTIONS.DEPLOY == nil then
@@ -998,7 +1044,7 @@ local function DeployControllerItemNoSnap(aq, inst, pos, item)
     return true
 end
 
-local function TryDeployControllerItemAt(aq, inst, pos, item, no_snap)
+local function TryDeployControllerItemAt(aq, inst, pos, item, no_snap, retry_blocked)
     local can_deploy, no_item = CanDeployControllerItemAt(aq, inst, pos, item, no_snap)
     if no_item then
         return false, true
@@ -1009,8 +1055,9 @@ local function TryDeployControllerItemAt(aq, inst, pos, item, no_snap)
     end
 
     if no_snap then
-        if not DeployControllerItemNoSnap(aq, inst, pos, item) then
-            return false, true
+        local sent, reason = DeployControllerItemNoSnap(aq, inst, pos, item)
+        if not sent then
+            return false, not (retry_blocked and reason == "blocked")
         end
     elseif not aq:DeployActiveItem(pos, item) then
         return false, true
@@ -1021,6 +1068,13 @@ local function TryDeployControllerItemAt(aq, inst, pos, item, no_snap)
     end
 
     return true, false
+end
+
+local function GetControllerPlantItemCount(item)
+    if item == nil then return nil end
+    if item.IsValid ~= nil and not item:IsValid() then return 0 end
+    local stackable = item.replica ~= nil and item.replica.stackable or nil
+    return stackable ~= nil and stackable.StackSize ~= nil and stackable:StackSize() or 1
 end
 
 local function MakeControllerDeployPositions(center, spacing, item, pc)
@@ -1089,14 +1143,14 @@ local function MakeControllerDeployPositions(center, spacing, item, pc)
     return positions
 end
 
-local function MakeTileGridTillPositions(tile_center, cols)
+local function MakeTileGridTillPositions(tile_center, cols, camera_heading)
     local positions = {}
     if tile_center == nil or cols == nil or cols <= 0 then
         return positions
     end
 
     if cols == 4 then
-        local heading = GetRoundedCameraHeading()
+        local heading = camera_heading or GetRoundedCameraHeading()
         local order = TILL_4X4_ORDER[heading] or TILL_4X4_ORDER[0]
 
         for _, offset_index in ipairs(order) do
@@ -1131,7 +1185,7 @@ local function MakeTileGridTillPositions(tile_center, cols)
     return positions
 end
 
-local function MakeTileTenTillPositions(tile_center, tile_y)
+local function MakeTileTenTillPositions(tile_center, tile_y, camera_heading)
     local positions = {}
     if tile_center == nil then
         return positions
@@ -1139,7 +1193,7 @@ local function MakeTileTenTillPositions(tile_center, tile_y)
 
     local parity = tile_y ~= nil and tile_y % 2 == 0 and "even" or "odd"
     local offsets = TILL_HEXAGON_OFFSETS[parity]
-    local heading = GetRoundedCameraHeading()
+    local heading = camera_heading or GetRoundedCameraHeading()
     local order = TILL_HEXAGON_ORDER[parity][heading] or TILL_HEXAGON_ORDER[parity][0]
 
     for _, offset_index in ipairs(order) do
@@ -1156,36 +1210,79 @@ local function BuildControllerTillPlan(pc, tool)
     if pc == nil or pc.inst == nil or not IsTillTool(tool) then
         return nil
     end
-
     local center = GetPlayerTileCenter(pc.inst)
-    if center == nil then
+    if center == nil or not IsFarmSoilTileAtPoint(center) then
         return nil
     end
+    local map = G.TheWorld.Map
+    local tile_scale = SafeRawGet(G, "TILE_SCALE") or 4
+    local radius = GetControllerTillRadius()
+    local steps = math.ceil(radius / tile_scale)
+    local tiles = {}
+    -- This is a fixed circle around the first tile, including disconnected farms.
+    for dx = -steps, steps do
+        for dz = -steps, steps do
+            local x, z = center.x + dx * tile_scale, center.z + dz * tile_scale
+            if (x - center.x)^2 + (z - center.z)^2 <= radius * radius + 0.000001 then
+                local point = G.Point(x, 0, z)
+                if IsFarmSoilTileAtPoint(point) then
+                    local tx, ty = map:GetTileCoordsAtPoint(x, 0, z)
+                    tiles[#tiles + 1] = {center = point, tile_x = tx, tile_y = ty, positions = {}}
+                end
+            end
+        end
+    end
+    table.sort(tiles, function(a, b)
+        local da, db = GetPointDistSq(a.center, center), GetPointDistSq(b.center, center)
+        if math.abs(da - db) > 0.000001 then return da < db end
+        if a.center.x ~= b.center.x then return a.center.x < b.center.x end
+        return a.center.z < b.center.z
+    end)
 
-    local tile_x, tile_y = G.TheWorld.Map:GetTileCoordsAtPoint(center.x, 0, center.z)
     local mode_info = GetControllerTillMode()
     local mode = mode_info ~= nil and mode_info.key or "farm3x3"
-    local positions
-
-    if mode == "farm4x4" then
-        positions = MakeTileGridTillPositions(center, 4)
-    elseif mode == "tile10" then
-        positions = MakeTileTenTillPositions(center, tile_y)
-    else
-        positions = MakeTileGridTillPositions(center, 3)
+    local heading = GetRoundedCameraHeading()
+    local positions, buckets = {}, {}
+    local tolerance = CONTROLLER_TILL_POINT_TOLERANCE
+    local function add_unique(pos, tile)
+        local bx, bz = math.floor(pos.x / tolerance), math.floor(pos.z / tolerance)
+        for ix = bx - 1, bx + 1 do
+            for iz = bz - 1, bz + 1 do
+                for _, previous in ipairs(buckets[ix .. ":" .. iz] or {}) do
+                    if GetPointDistSq(pos, previous) <= tolerance * tolerance then
+                        return
+                    end
+                end
+            end
+        end
+        local key = bx .. ":" .. bz
+        buckets[key] = buckets[key] or {}
+        buckets[key][#buckets[key] + 1] = pos
+        positions[#positions + 1] = pos
+        tile.positions[#tile.positions + 1] = pos
     end
-
-    if not TableHasAnyValue(positions) then
-        return nil
+    for _, tile in ipairs(tiles) do
+        local points
+        if mode == "farm4x4" then
+            points = MakeTileGridTillPositions(tile.center, 4, heading)
+        elseif mode == "tile10" then
+            points = MakeTileTenTillPositions(tile.center, tile.tile_y, heading)
+        else
+            points = MakeTileGridTillPositions(tile.center, 3, heading)
+        end
+        for _, pos in ipairs(points) do add_unique(pos, tile) end
     end
-
+    if not TableHasAnyValue(positions) then return nil end
     return
     {
         action_type = "till",
         tool_prefab = tool.prefab,
         till_mode_key = mode,
         till_mode_label = mode_info ~= nil and mode_info.label or mode,
+        till_search_radius = radius,
+        camera_heading = heading,
         center = center,
+        tiles = tiles,
         positions = positions,
         created_time = G.GetTime ~= nil and G.GetTime() or 0,
     }
@@ -1201,9 +1298,12 @@ local function BuildControllerDeployPlan(pc, active_item)
     local mode = mode_info ~= nil and mode_info.key or "square"
     local mode_label = mode_info ~= nil and mode_info.label or mode
     local circle_mode = mode == "circle_triangular"
+    local grid_mode = mode == "square" or mode == "frontline"
     local batch_planting = circle_mode and IsControllerBatchPlantingItem(active_item)
+    local no_snap = batch_planting or (grid_mode and IsControllerBatchPlantingItem(active_item))
     local raw_spacing = GetControllerDeploySpacing(active_item)
-    local spacing = circle_mode and raw_spacing * CONTROLLER_CIRCLE_SPACING_SAFE_FACTOR or raw_spacing
+    local spacing = circle_mode and raw_spacing * CONTROLLER_CIRCLE_SPACING_SAFE_FACTOR
+        or (grid_mode and RoundControllerGridSpacing(raw_spacing) or raw_spacing)
     local center = batch_planting and GetControllerDeployCenter(pc, spacing)
         or (circle_mode and GetPlayerTileCenter(inst) or GetControllerDeployCenter(pc, spacing))
 
@@ -1236,6 +1336,7 @@ local function BuildControllerDeployPlan(pc, active_item)
         mode_label = mode_label,
         circle_mode = circle_mode,
         batch_planting = batch_planting,
+        no_snap = no_snap,
         raw_spacing = raw_spacing,
         spacing = spacing,
         center = center,
@@ -1500,6 +1601,10 @@ local function ShowControllerDeployPreview(pc, active_item, plan, refreshed)
         msg = Text(ENABLE_DEPLOY_PREVIEW_CONFIRM and "till_preview_summary" or "till_preview_summary_auto", {
             prefix = refreshed and "预览：已刷新 " or "预览：",
             mode = plan.till_mode_label or "",
+            tiles = plan.tiles ~= nil and #plan.tiles or 1,
+            radius = plan.till_search_radius or GetControllerTillRadius(),
+            range = GetControllerTillRangeText(plan.till_search_radius or GetControllerTillRadius()),
+            combo = ALT_ACTION_COMBO,
             total = #plan.positions,
             shown = #plan.positions > max_markers and (" 显示=" .. tostring(shown_count)) or "",
         })
@@ -1591,7 +1696,7 @@ local function HasExistingSoilAtPoint(pos)
         return false
     end
 
-    for _, ent in pairs(G.TheSim:FindEntities(pos.x, 0, pos.z, 0.005, {"soil"})) do
+    for _, ent in pairs(G.TheSim:FindEntities(pos.x, 0, pos.z, CONTROLLER_TILL_POINT_TOLERANCE, {"soil"})) do
         if ent ~= nil and ent.HasTag ~= nil and not ent:HasTag("NOCLICK") then
             return true
         end
@@ -1616,36 +1721,88 @@ local function GetCurrentTillTool(aq, pc, prefab)
     return nil
 end
 
+local function ControllerTillStopReason(aq, pc, inst, task)
+    if inst == nil or not inst:IsValid() or inst:HasTag("playerghost") or inst:HasTag("dead") then
+        return Text("till_stop_player")
+    end
+    if task ~= nil and aq.action_thread ~= task then
+        return Text("action_cancel")
+    end
+    if IsControllerDeployMoveInterrupted(pc) then
+        return Text("action_cancel_by_move")
+    end
+end
+
+local function StopControllerTillMotion(pc, inst)
+    if inst.ClearBufferedAction ~= nil then inst:ClearBufferedAction() end
+    if pc.locomotor ~= nil and pc.locomotor.Stop ~= nil then pc.locomotor:Stop() end
+    if pc.RemoteStopWalking ~= nil then pc:RemoteStopWalking() end
+end
+
 local function TryTillControllerAt(aq, pc, inst, pos, tool_prefab)
     if aq == nil or pc == nil or inst == nil or pos == nil then
-        return false, true
+        return false, true, Text("till_stop_player")
     end
-
-    local tool = GetCurrentTillTool(aq, pc, tool_prefab)
-    if not IsTillTool(tool) then
-        return false, true
+    local task = aq.action_thread
+    local map = G.TheWorld ~= nil and G.TheWorld.Map or nil
+    if map == nil or map.CanTillSoilAtPoint == nil then
+        return false, true, Text("till_stop_api")
     end
-
-    if G.TheWorld == nil
-        or G.TheWorld.Map == nil
-        or G.TheWorld.Map.CanTillSoilAtPoint == nil
-        or HasExistingSoilAtPoint(pos) then
-
-        return false, false
-    end
-
+    if HasExistingSoilAtPoint(pos) then return false, false end
     local x, y, z = pos:Get()
-    if not G.TheWorld.Map:CanTillSoilAtPoint(x, y, z) then
-        return false, false
+    for attempt = 1, CONTROLLER_TILL_ACTION_ATTEMPTS do
+        local reason = ControllerTillStopReason(aq, pc, inst, task)
+        if reason ~= nil then return false, true, reason end
+        if HasExistingSoilAtPoint(pos) then return true, false end
+        if not IsFarmSoilTileAtPoint(pos) or not map:CanTillSoilAtPoint(x, y, z) then
+            return false, false
+        end
+        local tool = GetCurrentTillTool(aq, pc, tool_prefab)
+        if not IsTillTool(tool) then return false, true, Text("till_stop_tool") end
+        if G.BufferedAction == nil or G.ACTIONS == nil or G.ACTIONS.TILL == nil or aq.SendAction == nil then
+            return false, true, Text("till_stop_api")
+        end
+        local act = G.BufferedAction(inst, nil, G.ACTIONS.TILL, tool, pos)
+        local request_active = true
+        -- Use our bounded confirmation wait; RB3's generic wait can stall the whole job.
+        aq:SendAction(act, true)
+        local preview_cb = act.preview_cb
+        if preview_cb ~= nil then
+            act.preview_cb = function(...)
+                if request_active and ControllerTillStopReason(aq, pc, inst, task) == nil then
+                    return preview_cb(...)
+                end
+            end
+        end
+        local elapsed = 0
+        local start = G.GetTime ~= nil and G.GetTime() or nil
+        while elapsed <= CONTROLLER_TILL_ACTION_TIMEOUT do
+            reason = ControllerTillStopReason(aq, pc, inst, task)
+            if reason ~= nil then
+                request_active = false
+                return false, true, reason
+            end
+            if HasExistingSoilAtPoint(pos) then
+                request_active = false
+                -- Let the successful action finish before sending another one.
+                local settling = 0
+                while pc.IsDoingOrWorking ~= nil and pc:IsDoingOrWorking() and settling < 2 do
+                    reason = ControllerTillStopReason(aq, pc, inst, task)
+                    if reason ~= nil then return true, true, reason end
+                    if G.Sleep == nil then break end
+                    G.Sleep(CONTROLLER_TILL_POLL_INTERVAL)
+                    settling = settling + CONTROLLER_TILL_POLL_INTERVAL
+                end
+                return true, false
+            end
+            if G.Sleep == nil then break end
+            G.Sleep(CONTROLLER_TILL_POLL_INTERVAL)
+            elapsed = start ~= nil and G.GetTime() - start or elapsed + CONTROLLER_TILL_POLL_INTERVAL
+        end
+        request_active = false
+        StopControllerTillMotion(pc, inst)
     end
-
-    if G.BufferedAction == nil or G.ACTIONS == nil or G.ACTIONS.TILL == nil then
-        return false, true
-    end
-
-    local act = G.BufferedAction(inst, nil, G.ACTIONS.TILL, tool, pos)
-    aq:SendActionAndWait(act, true)
-    return true, false
+    return false, false, "timeout"
 end
 
 local function ControllerTillPreviewMatches(tool)
@@ -1656,91 +1813,105 @@ local function ControllerTillPreviewMatches(tool)
 
     return plan.tool_prefab == tool.prefab
         and plan.till_mode_key == (GetControllerTillMode().key)
+        and plan.till_search_radius == GetControllerTillRadius()
 end
 
 local function DoControllerTill(pc, tool, till_plan)
-    if pc == nil or pc.inst == nil then
-        return false
-    end
-
+    if pc == nil or pc.inst == nil then return false end
     local inst = pc.inst
     local aq = inst.components ~= nil and inst.components.actionqueuer or nil
-    if aq == nil then
-        return false
-    end
-
+    if aq == nil then return false end
     if aq.action_thread ~= nil then
         SayControllerTip(inst, "deploy_queue_busy", Text("deploy_queue_busy"), 1.0)
         return true
     end
-
     local plan = till_plan or BuildControllerTillPlan(pc, tool)
-    if plan == nil or not TableHasAnyValue(plan.positions) then
-        return false
-    end
-
-    local positions = plan.positions
-    SayControllerTip(inst, "till_prepare", Text("till_prepare", {mode = plan.till_mode_label, total = #positions}), 0.5)
-
+    if plan == nil or not TableHasAnyValue(plan.positions) then return false end
+    local tiles = plan.tiles or {{center = plan.center, positions = plan.positions}}
+    local total = #plan.positions
+    SayControllerTip(inst, "till_prepare", Text("till_prepare", {
+        mode = plan.till_mode_label, total = total, tiles = #tiles,
+    }), 0.5)
     aq._controller_deploy_thread_active = true
-    aq.action_thread = G.StartThread(function()
-        if inst.ClearBufferedAction ~= nil then
-            inst:ClearBufferedAction()
-        end
-
-        local tilled_count = 0
-        local skipped_count = 0
+    return G.AQ_CONTROLLER_ACTION_QUEUE.StartJob(aq, function()
+        local task = aq.action_thread
+        if inst.ClearBufferedAction ~= nil then inst:ClearBufferedAction() end
+        local tilled_count, skipped_count, failed_count, tiles_done = 0, 0, 0, 0
         local stop_reason = nil
-        local restore_geometric_bypass = BeginGeometricSnapBypass()
-        aq._controller_geometric_restore = restore_geometric_bypass
-
-        SayControllerTip(inst, "till_begin", Text("till_begin", {total = #positions}), 0.5)
-
-        for _, pos in ipairs(positions) do
-            if inst == nil or not inst:IsValid() then
-                stop_reason = "角色无效，队列停止"
-                break
-            end
-
-            if IsControllerDeployMoveInterrupted(pc) then
-                stop_reason = "移动打断，队列停止"
-                break
-            end
-
-            local tilled, stop_queue = TryTillControllerAt(aq, pc, inst, pos, plan.tool_prefab)
-            if stop_queue then
-                stop_reason = "工具不足或动作失败，队列停止"
-                break
-            end
-
-            if tilled then
-                tilled_count = tilled_count + 1
-                if ShouldSayCountProgress(tilled_count, #positions) then
-                    SayControllerTip(inst, "till_count_progress", Text("till_progress", {done = tilled_count, total = #positions}), 0.25)
-                end
+        local visited = {}
+        aq._controller_geometric_restore = BeginGeometricSnapBypass()
+        SayControllerTip(inst, "till_begin", Text("till_begin", {total = total, tiles = #tiles}), 0.5)
+        while tiles_done < #tiles do
+            stop_reason = ControllerTillStopReason(aq, pc, inst, task)
+            if stop_reason ~= nil then break end
+            local tile, tile_index
+            if tiles_done == 0 then
+                tile, tile_index = tiles[1], 1
             else
-                skipped_count = skipped_count + 1
+                local nearest
+                local current = inst:GetPosition()
+                for i, candidate in ipairs(tiles) do
+                    if not visited[i] then
+                        local distance = GetPointDistSq(candidate.center, current)
+                        if nearest == nil or distance < nearest then
+                            tile, tile_index, nearest = candidate, i, distance
+                        end
+                    end
+                end
             end
-
-            RemoveControllerPreviewMarkerForPos(pos)
-            if G.Sleep ~= nil then
-                G.Sleep(aq.action_delay or 0.1)
+            if tile == nil then break end
+            visited[tile_index] = true
+            local tile_tilled = 0
+            local skip_remaining = not IsFarmSoilTileAtPoint(tile.center)
+            for _, pos in ipairs(tile.positions) do
+                stop_reason = ControllerTillStopReason(aq, pc, inst, task)
+                if stop_reason ~= nil then break end
+                local tilled, stop_queue, reason
+                if not skip_remaining then
+                    tilled, stop_queue, reason = TryTillControllerAt(aq, pc, inst, pos, plan.tool_prefab)
+                end
+                if tilled then
+                    tilled_count, tile_tilled = tilled_count + 1, tile_tilled + 1
+                else
+                    skipped_count = skipped_count + 1
+                end
+                RemoveControllerPreviewMarkerForPos(pos)
+                if stop_queue then
+                    stop_reason = reason or Text("till_stop_tool")
+                    break
+                end
+                if reason == "timeout" then
+                    failed_count = failed_count + 1
+                    if tile_tilled == 0 then
+                        skip_remaining = true
+                        SayControllerTip(inst, "till_tile_timeout", Text("till_tile_timeout"), 0.5)
+                    end
+                end
+                if ShouldSayCountProgress(tilled_count + skipped_count, total) then
+                    SayControllerTip(inst, "till_count_progress", Text("till_progress", {
+                        done = tilled_count, skipped = skipped_count, total = total,
+                        tiles_done = tiles_done, tiles = #tiles,
+                    }), 0.25)
+                end
+                if G.Sleep ~= nil then G.Sleep(aq.action_delay or 0.1) end
             end
+            if stop_reason ~= nil then break end
+            tiles_done = tiles_done + 1
+            SayControllerTip(inst, "till_tile_progress", Text("till_tile_progress", {
+                done = tiles_done, total = #tiles, tilled = tilled_count, skipped = skipped_count,
+            }), 0)
         end
-
         if stop_reason ~= nil then
             SayByPlayer(inst, Text("till_stop", {reason = stop_reason}))
         else
-            SayByPlayer(inst, Text("till_done", {sent = tilled_count, skipped = skipped_count}))
+            SayByPlayer(inst, Text("till_done", {
+                sent = tilled_count, skipped = skipped_count, failed = failed_count, tiles = tiles_done,
+            }))
         end
-
         RestoreControllerGeometricBypass(aq)
         ClearControllerDeployPreview(inst, true)
         aq._controller_deploy_thread_active = false
-        aq:ClearActionThread()
     end, CONTROLLER_DEPLOY_THREAD_ID)
-
-    return true
 end
 
 local function TryControllerTill(pc)
@@ -1748,7 +1919,7 @@ local function TryControllerTill(pc)
         return false
     end
 
-    if pc == nil or pc.inst == nil or not IsActualRightShoulderPressed() then
+    if pc == nil or pc.inst == nil or not IsBatchAltModifierPressed() then
         return false
     end
 
@@ -2134,6 +2305,9 @@ local function DoControllerDeploy(pc, active_item, deploy_plan)
     local mode = plan.mode_key
     local circle_mode = plan.circle_mode
     local batch_planting = plan.batch_planting
+    local no_snap = plan.no_snap or batch_planting
+    local grid_planting = (mode == "square" or mode == "frontline") and no_snap
+    local replant = circle_mode or grid_planting
     local spacing = plan.spacing
     local center = plan.center
     local positions = plan.positions
@@ -2146,7 +2320,7 @@ local function DoControllerDeploy(pc, active_item, deploy_plan)
     end
 
     aq._controller_deploy_thread_active = true
-    aq.action_thread = G.StartThread(function()
+    local started = G.AQ_CONTROLLER_ACTION_QUEUE.StartJob(aq, function()
         if inst.ClearBufferedAction ~= nil then
             inst:ClearBufferedAction()
         end
@@ -2155,18 +2329,53 @@ local function DoControllerDeploy(pc, active_item, deploy_plan)
         local deployed_count = 0
         local failed_count = 0
         local stop_reason = nil
+        local completed_positions = {}
+        local counted_positions = {}
+
+        local function TryPlannedDeploy(pos)
+            if grid_planting and completed_positions[pos] then return false, false end
+            local previous_item = grid_planting and aq.GetActiveItem ~= nil and aq:GetActiveItem() or nil
+            local previous_count = GetControllerPlantItemCount(previous_item)
+            local deployed, stop_queue = TryDeployControllerItemAt(aq, inst, pos, active_item, no_snap, grid_planting)
+            if grid_planting and deployed then
+                local remaining = GetControllerPlantItemCount(previous_item)
+                if previous_count ~= nil and remaining ~= nil and remaining < previous_count then
+                    completed_positions[pos] = true
+                else
+                    -- An issued action can fail silently. Keep a still-empty point in
+                    -- the retry set; occupied points are checked again during sweeps.
+                    local can_deploy = CanDeployControllerItemAt(aq, inst, pos, active_item, no_snap)
+                    if can_deploy then return false, false end
+                end
+            end
+            return deployed, stop_queue
+        end
+
+        local function CountDeployed(pos)
+            if not grid_planting or not counted_positions[pos] then
+                deployed_count = deployed_count + 1
+                counted_positions[pos] = true
+            end
+        end
 
         if batch_planting then
             SayByPlayer(inst, Text("plant_stage_prepare"))
             SayByPlayer(inst, Text("plant_stage_points", {total = #positions, spacing = spacing}))
+        end
+
+        -- Keep snapping bypassed through delayed movement/preview callbacks as well as
+        -- CanDeploy and SendAction. Circle-only initial routing remains separate.
+        if no_snap then
             restore_geometric_bypass = BeginGeometricSnapBypass()
             aq._controller_geometric_restore = restore_geometric_bypass
-            if restore_geometric_bypass ~= nil then
-                SayByPlayer(inst, Text("plant_stage_geo_on"))
-            elseif not ENABLE_GEOMETRIC_BYPASS then
-                SayByPlayer(inst, Text("plant_stage_geo_disabled"))
-            else
-                SayByPlayer(inst, Text("plant_stage_geo_off"))
+            if batch_planting then
+                if restore_geometric_bypass ~= nil then
+                    SayByPlayer(inst, Text("plant_stage_geo_on"))
+                elseif not ENABLE_GEOMETRIC_BYPASS then
+                    SayByPlayer(inst, Text("plant_stage_geo_disabled"))
+                else
+                    SayByPlayer(inst, Text("plant_stage_geo_off"))
+                end
             end
         end
 
@@ -2197,23 +2406,23 @@ local function DoControllerDeploy(pc, active_item, deploy_plan)
                 break
             end
 
-            local deployed, stop_queue = TryDeployControllerItemAt(aq, inst, pos, active_item, batch_planting)
+            local deployed, stop_queue = TryPlannedDeploy(pos)
             if stop_queue then
                 stop_reason = "物品不足或动作失败，队列停止"
                 break
             end
 
             if deployed then
-                deployed_count = deployed_count + 1
+                CountDeployed(pos)
                 if ShouldSayCountProgress(deployed_count, #positions) then
                     SayControllerTip(inst, "deploy_count_progress", Text("deploy_progress", {prefix = batch_planting and "批量种植：" or "批量放置：", done = deployed_count, total = #positions}), 0.25)
                 end
                 RemoveControllerPreviewMarkerForPos(pos)
-            elseif circle_mode then
+            elseif replant then
                 retry_positions[#retry_positions + 1] = pos
                 failed_count = failed_count + 1
             else
-                -- 普通方形/直线保持原逻辑：遇到不可部署点不额外重试。
+                -- 非种植物保持原部署流程。
             end
         end
 
@@ -2221,7 +2430,7 @@ local function DoControllerDeploy(pc, active_item, deploy_plan)
             SayByPlayer(inst, Text("plant_stage_main_done", {done = deployed_count, retry = #retry_positions}))
         end
 
-        if circle_mode then
+        if replant and (not grid_planting or stop_reason == nil) then
             -- 第一阶段：只重试第一轮明确失败的点位，解决玩家站位/网络延迟造成的临时失败。
             for retry = 1, 2 do
                 if not TableHasAnyValue(retry_positions) then
@@ -2230,6 +2439,8 @@ local function DoControllerDeploy(pc, active_item, deploy_plan)
 
                 if batch_planting then
                     SayByPlayer(inst, Text("plant_stage_retry", {round = retry, left = #retry_positions}))
+                elseif grid_planting then
+                    SayControllerTip(inst, "deploy_retry_begin", Text("deploy_progress_retry", {done = deployed_count, total = #positions}), 0.25)
                 end
 
                 if G.Sleep ~= nil then
@@ -2251,7 +2462,7 @@ local function DoControllerDeploy(pc, active_item, deploy_plan)
                         break
                     end
 
-                    local deployed, stop_queue = TryDeployControllerItemAt(aq, inst, pos, active_item, batch_planting)
+                    local deployed, stop_queue = TryPlannedDeploy(pos)
                     if stop_queue then
                         next_retry_positions = {}
                         stop_reason = "物品不足或动作失败，队列停止"
@@ -2259,7 +2470,7 @@ local function DoControllerDeploy(pc, active_item, deploy_plan)
                     end
 
                     if deployed then
-                        deployed_count = deployed_count + 1
+                        CountDeployed(pos)
                         retry_deployed_count = retry_deployed_count + 1
                         if ShouldSayCountProgress(deployed_count, #positions) then
                             SayControllerTip(inst, "deploy_count_progress", Text("deploy_progress_retry", {done = deployed_count, total = #positions}), 0.25)
@@ -2294,6 +2505,8 @@ local function DoControllerDeploy(pc, active_item, deploy_plan)
 
                     if batch_planting then
                         SayByPlayer(inst, Text("plant_stage_sweep", {round = sweep}))
+                    elseif grid_planting then
+                        SayControllerTip(inst, "deploy_sweep_begin", Text("deploy_progress_sweep", {done = deployed_count, total = #positions}), 0.25)
                     end
 
                     if G.Sleep ~= nil then
@@ -2315,7 +2528,10 @@ local function DoControllerDeploy(pc, active_item, deploy_plan)
                             break
                         end
 
-                        local can_deploy, no_item = CanDeployControllerItemAt(aq, inst, pos, active_item, batch_planting)
+                        local can_deploy, no_item = false, false
+                        if not grid_planting or not completed_positions[pos] then
+                            can_deploy, no_item = CanDeployControllerItemAt(aq, inst, pos, active_item, no_snap)
+                        end
                         if no_item then
                             any_deployed = false
                             stop_reason = "物品不足，补扫停止"
@@ -2323,7 +2539,7 @@ local function DoControllerDeploy(pc, active_item, deploy_plan)
                         end
 
                         if can_deploy then
-                            local deployed, stop_queue = TryDeployControllerItemAt(aq, inst, pos, active_item, batch_planting)
+                            local deployed, stop_queue = TryPlannedDeploy(pos)
                             if stop_queue then
                                 any_deployed = false
                                 stop_reason = "动作失败，补扫停止"
@@ -2332,7 +2548,7 @@ local function DoControllerDeploy(pc, active_item, deploy_plan)
 
                             if deployed then
                                 any_deployed = true
-                                deployed_count = deployed_count + 1
+                                CountDeployed(pos)
                                 sweep_deployed_count = sweep_deployed_count + 1
                                 sweep_round_count = sweep_round_count + 1
                                 if ShouldSayCountProgress(deployed_count, #positions) then
@@ -2347,18 +2563,30 @@ local function DoControllerDeploy(pc, active_item, deploy_plan)
                         SayByPlayer(inst, Text("plant_stage_sweep_done", {count = sweep_round_count}))
                     end
 
-                    if stop_reason ~= nil or not any_deployed then
+                    if stop_reason ~= nil or (not any_deployed and (not grid_planting or deployed_count >= #positions)) then
                         break
                     end
                 end
             end
 
-            if sweep_deployed_count > 0 then
+            if grid_planting then
+                if sweep_deployed_count > 0 then
+                    SayByPlayer(inst, Text("plant_stage_sweep_total", {count = sweep_deployed_count}))
+                end
+                local remaining = math.max(#positions - deployed_count, 0)
+                if remaining > 0 and stop_reason == nil then
+                    SayByPlayer(inst, Text("plant_stage_left", {left = remaining}))
+                end
+            elseif sweep_deployed_count > 0 then
                 SayByPlayer(inst, Text("plant_stage_sweep_total", {count = sweep_deployed_count}))
             elseif TableHasAnyValue(retry_positions) then
                 -- 这里的剩余未种通常是真正被障碍物/地形/已占用物挡住的点。
                 SayByPlayer(inst, Text("plant_stage_left", {left = #retry_positions}))
             end
+        end
+
+        if grid_planting then
+            failed_count = math.max(#positions - deployed_count, 0)
         end
 
         if batch_planting then
@@ -2385,10 +2613,9 @@ local function DoControllerDeploy(pc, active_item, deploy_plan)
         RestoreControllerGeometricBypass(aq)
         ForceRestoreGeometricSnapBypass()
         aq._controller_deploy_thread_active = false
-        aq:ClearActionThread()
     end, CONTROLLER_DEPLOY_THREAD_ID)
 
-    return true
+    return started
 end
 
 local function TryControllerDeploy(pc)
@@ -2515,8 +2742,11 @@ local function TryControllerDeploySettingControl(pc, control, down)
         return ShiftTillMode(pc, 1)
     end
 
-    -- 物理右肩键 R/RB + 上：阵列大小在 2×2、3×3、4×4、5×5、6×6、7×7、8×8 之间正向循环。
+    -- 手持锄头且站在农田上时，RB+上切换耕地范围；种植大小独立保留。
     if IsActualRightShoulderPressed() then
+        if IsTillTool(equipped_item) and IsPlayerOnFarmSoilTile(inst) then
+            return ShiftTillRadius(pc, 1)
+        end
         return ShiftDeploySize(pc, 1)
     end
 

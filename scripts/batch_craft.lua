@@ -1371,7 +1371,7 @@ local function TryControllerBatchSculpt(pc, builder, recipe, skin, aq)
 
     SayControllerTip(inst, "sculpt_start", Text("sculpt_start", {product = product_name}), 0.5)
 
-    aq.action_thread = G.StartThread(function()
+    local started = G.AQ_CONTROLLER_ACTION_QUEUE.StartJob(aq, function()
         if inst.ClearBufferedAction ~= nil then
             inst:ClearBufferedAction()
         end
@@ -1489,10 +1489,9 @@ local function TryControllerBatchSculpt(pc, builder, recipe, skin, aq)
             SayByPlayer(inst, stop_reason)
         end
 
-        aq:ClearActionThread()
     end, CONTROLLER_CRAFT_THREAD_ID)
 
-    return true
+    return started
 end
 
 local function TryControllerBatchCraft(pc)
@@ -1573,7 +1572,7 @@ local function TryControllerBatchCraft(pc)
     -- 因此这里只在开始时提示一次，循环仍然按材料/配方是否可制作自然结束，不额外限制数量。
     SayControllerTip(inst, "craft_start", Text("craft_start", {product = product_name}), 0.5)
 
-    aq.action_thread = G.StartThread(function()
+    local started = G.AQ_CONTROLLER_ACTION_QUEUE.StartJob(aq, function()
         if inst.ClearBufferedAction ~= nil then
             inst:ClearBufferedAction()
         end
@@ -1588,10 +1587,9 @@ local function TryControllerBatchCraft(pc)
             end
         end
 
-        aq:ClearActionThread()
     end, CONTROLLER_CRAFT_THREAD_ID)
 
-    return true
+    return started
 end
 
 local function TryControllerBatchCraftControl(pc, control, down)

@@ -103,8 +103,8 @@ end
 local function FindShowMeEnvironment()
     local env = bridge.showme_env
     if env ~= nil
-        and G.rawget(env, "MY_DATA") ~= nil
-        and G.rawget(env, "CallDefaultDisplayFn") ~= nil then
+        and type(G.rawget(env, "MY_DATA")) == "table"
+        and G.rawget(env, "SHOWME_STRINGS") ~= nil then
 
         return env
     end
@@ -118,8 +118,7 @@ local function FindShowMeEnvironment()
     for _, mod_env in pairs(mods) do
         if type(mod_env) == "table"
             and G.rawget(mod_env, "SHOWME_STRINGS") ~= nil
-            and G.rawget(mod_env, "MY_DATA") ~= nil
-            and G.rawget(mod_env, "CallDefaultDisplayFn") ~= nil then
+            and type(G.rawget(mod_env, "MY_DATA")) == "table" then
 
             bridge.showme_env = mod_env
             bridge.reverse_data = nil
@@ -174,6 +173,22 @@ local function SplitPackedData(str, div)
     return arr
 end
 
+-- Show Me 0.61.2 keeps its default formatter local to its mod environment.
+-- Match that formatter while continuing to use MY_DATA's custom functions.
+local function DefaultDisplayFallback(arr)
+    if arr.data == nil then
+        return arr.param_str
+    end
+    if arr.data.sign ~= nil and (tonumber(arr.param[1]) or -1) >= 0 then
+        arr.param[1] = "+" .. tostring(arr.param[1])
+    end
+    local str = arr.data.desc .. " " .. tostring(arr.param[1])
+    if arr.data.percent ~= nil then
+        str = str .. "%"
+    end
+    return str
+end
+
 local function FormatPackedShowMeString(packed)
     if type(packed) ~= "string" or packed == "" then
         return nil
@@ -183,15 +198,20 @@ local function FormatPackedShowMeString(packed)
     local reverse_data = bridge.reverse_data
     local showme_env = FindShowMeEnvironment()
     local default_display = showme_env ~= nil and G.rawget(showme_env, "CallDefaultDisplayFn") or nil
-    if type(reverse_data) ~= "table" or type(default_display) ~= "function" then
+    if type(reverse_data) ~= "table" then
         return nil
+    end
+    if type(default_display) ~= "function" then
+        default_display = DefaultDisplayFallback
     end
 
     local lines = {}
     for _, entry in ipairs(SplitPackedData(packed, "\2")) do
         if entry ~= "" then
-            local sym = string.sub(entry, 1, 1)
-            local param_str = string.sub(entry, 2)
+            -- New releases use ?<id>:; older releases use a single byte.
+            -- Raw text still starts with @ in both formats.
+            local sym = string.match(entry, "^%?%d+:") or string.sub(entry, 1, 1)
+            local param_str = string.sub(entry, #sym + 1)
             local data = reverse_data[sym]
             local arr = {data = data, param = SplitPackedData(param_str, ","), param_str = param_str}
             local line = nil

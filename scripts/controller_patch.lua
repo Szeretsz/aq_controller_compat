@@ -165,6 +165,10 @@ local function PatchPlayerController(pc)
         G.AQ_CONTROLLER_BUTTON_DEBUG.Start(pc.inst)
     end
 
+    if G.AQ_CONTROLLER_TARGET_CYCLE ~= nil and G.AQ_CONTROLLER_TARGET_CYCLE.PatchPlayerController ~= nil then
+        G.AQ_CONTROLLER_TARGET_CYCLE.PatchPlayerController(pc)
+    end
+
     local old_OnControl = pc.OnControl
     pc._aq_old_OnControl = old_OnControl
 
@@ -187,6 +191,18 @@ local function PatchPlayerController(pc)
 
         if G.AQ_CONTROLLER_BUTTON_DEBUG ~= nil then
             G.AQ_CONTROLLER_BUTTON_DEBUG.DebugFromOnControl(self.inst, control, down)
+        end
+
+        if G.AQ_CONTROLLER_TARGET_CYCLE ~= nil and G.AQ_CONTROLLER_TARGET_CYCLE.TryControl(self, control, down) then
+            return true
+        end
+
+        if down
+            and IsControllerMoveControl(control)
+            and G.AQ_CONTROLLER_TARGET_CYCLE ~= nil
+            and G.AQ_CONTROLLER_TARGET_CYCLE.Clear ~= nil then
+
+            G.AQ_CONTROLLER_TARGET_CYCLE.Clear(self)
         end
 
         if ShouldSuppressInventoryInspectControl(control, down) then

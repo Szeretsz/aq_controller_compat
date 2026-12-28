@@ -19,7 +19,7 @@ local AdvanceActionQueueProgress = deps.AdvanceActionQueueProgress
 local RestoreControllerGeometricBypass = deps.RestoreControllerGeometricBypass
 local ForceRestoreGeometricSnapBypass = deps.ForceRestoreGeometricSnapBypass
 local IsActualLeftShoulderPressed = deps.IsActualLeftShoulderPressed
-local IsActualRightShoulderPressed = deps.IsActualRightShoulderPressed
+local IsBatchAltModifierPressed = deps.IsBatchAltModifierPressed
 local IsGeometricBypassActive = deps.IsGeometricBypassActive
 
 local function SelectIfSameAction(aq, ent, rightclick, action)
@@ -135,6 +135,48 @@ local function SelectNearbySameTargets(aq, rightclick, click_info)
     return selected_any
 end
 
+local function CleanupActionThread(self, finish, ...)
+    self._controller_deploy_thread_active = false
+    -- 所有队列清理路径都必须同时清理预览和恢复几何吸附。
+    -- 如果是移动/B键/工具损坏等强制中止，还要同步清除行为学选中实体的高亮。
+    local force_clear_selected = self._controller_force_clear_selected_on_clear == true
+    if force_clear_selected then
+        G.AQ_CONTROLLER_DEPLOY.ClearActionSelection(self)
+    end
+    if G.AQ_CONTROLLER_DEPLOY.HasPreview() then
+        G.AQ_CONTROLLER_DEPLOY.ClearPreview(self.inst, true)
+    end
+    RestoreControllerGeometricBypass(self)
+    ForceRestoreGeometricSnapBypass()
+    local action_info = self._controller_action_queue_info
+    if action_info ~= nil and not force_clear_selected then
+        if (action_info.done or 0) >= (action_info.total or 0) then
+            if not action_info.finished_said then
+                action_info.finished_said = true
+                SayActionQueueProgress(self, true, "完成")
+            end
+        else
+            SayActionQueueProgress(self, true, "中止")
+        end
+    end
+
+    local result = finish(self, ...)
+    self._controller_action_queue_info = nil
+    if force_clear_selected then
+        self._controller_force_clear_selected_on_clear = nil
+    end
+    return result
+end
+
+-- RB3 5.0 ClearActionThread kills the coroutine. A running job must
+-- return to the scheduler with its coroutine intact.
+local function FinishControllerJob(aq)
+    if type(aq.FinishJob) == "function" then
+        return CleanupActionThread(aq, aq.FinishJob)
+    end
+    return aq:ClearActionThread()
+end
+
 local function PatchActionQueuer(aq)
     if aq == nil or aq._controller_rb_cherrypick_patched then
         return
@@ -157,36 +199,7 @@ local function PatchActionQueuer(aq)
 
     local old_ClearActionThread = aq.ClearActionThread
     aq.ClearActionThread = function(self, ...)
-        self._controller_deploy_thread_active = false
-        -- 所有队列清理路径都必须同时清理预览和恢复几何吸附。
-        -- 如果是移动/B键/工具损坏等强制中止，还要同步清除行为学选中实体的高亮。
-        local force_clear_selected = self._controller_force_clear_selected_on_clear == true
-        if force_clear_selected then
-            G.AQ_CONTROLLER_DEPLOY.ClearActionSelection(self)
-        end
-        if G.AQ_CONTROLLER_DEPLOY.HasPreview() then
-            G.AQ_CONTROLLER_DEPLOY.ClearPreview(self.inst, true)
-        end
-        RestoreControllerGeometricBypass(self)
-        ForceRestoreGeometricSnapBypass()
-        local action_info = self._controller_action_queue_info
-        if action_info ~= nil and not force_clear_selected then
-            if (action_info.done or 0) >= (action_info.total or 0) then
-                if not action_info.finished_said then
-                    action_info.finished_said = true
-                    SayActionQueueProgress(self, true, "完成")
-                end
-            else
-                SayActionQueueProgress(self, true, "中止")
-            end
-        end
-
-        local result = old_ClearActionThread(self, ...)
-        self._controller_action_queue_info = nil
-        if force_clear_selected then
-            self._controller_force_clear_selected_on_clear = nil
-        end
-        return result
+        return CleanupActionThread(self, old_ClearActionThread, ...)
     end
 
     if aq.WaitToolReEquip ~= nil and not aq._controller_wait_tool_reequip_patched then
@@ -282,6 +295,32 @@ local function PatchActionQueuer(aq)
         SayControllerTip(self.inst, rightclick and "action_alt_no_targets" or "action_main_no_targets", Text(rightclick and "action_no_targets_alt" or "action_no_targets_main"), 1.0)
         return false
     end
+end
+
+local function StartControllerJob(aq, fn, thread_id)
+    if aq == nil or aq.action_thread ~= nil then
+        return false
+    end
+
+    PatchActionQueuer(aq)
+    if type(aq.BeginJob) == "function" then
+        -- RB3 initializes ghost state, placers and failure tracking here.
+        -- It also calls FinishJob after this callback returns.
+        local started = aq:BeginJob(function()
+            fn()
+            CleanupActionThread(aq, function() end)
+        end)
+        if not started then
+            CleanupActionThread(aq, function() end)
+        end
+        return started
+    end
+
+    aq.action_thread = G.StartThread(function()
+        fn()
+        FinishControllerJob(aq)
+    end, thread_id)
+    return true
 end
 
 local function GetControllerTarget(pc, rightclick, explicit_target)
@@ -388,10 +427,9 @@ local function ShouldSkip(pc, rightclick)
         return true
     end
 
-    -- 主动作使用物理左肩键 L/LB + A；副动作使用物理右肩键 R/RB + B，
-    -- 避免旧映射键+B 抢占装备/角色技能。
+    -- 主动作使用 LB+A；副动作按配置使用 RB+B 或 LB+B。
     if rightclick then
-        if not IsActualRightShoulderPressed() then
+        if not IsBatchAltModifierPressed() then
             return true
         end
     else
@@ -516,6 +554,8 @@ return
     TryCancelByAltAction = TryCancelControllerDeployByAltAction,
     ShouldPrioritizeDeploy = ShouldPrioritizeControllerDeploy,
     PatchActionQueuer = PatchActionQueuer,
+    FinishJob = FinishControllerJob,
+    StartJob = StartControllerJob,
 }
 end
 
